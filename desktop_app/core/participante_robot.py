@@ -36,30 +36,38 @@ def _emitir_tela(page, controller: ExecutionController):
     controller.emit_frame(page)
 
 
+def _tentar_localizar_input_cnpj_imediato(page):
+    """Tenta localizar o campo de filtro 'CNPJ' já visível sem aguardar timeout."""
+    lbl = page.locator("label:visible, span:visible, td:visible").filter(
+        has_text=re.compile(r"^\s*CNPJ\s*:?\s*$", re.IGNORECASE)
+    ).first
+    if lbl.count():
+        campo = lbl.locator(
+            "xpath=following::input[not(@type='hidden') and not(@type='submit') and not(@type='button')][1]"
+        ).first
+        try:
+            if campo.count() and campo.is_visible():
+                return campo
+        except Exception:
+            pass
+
+    campo_id = page.locator("input[id*='cnpj' i]:visible, input[name*='cnpj' i]:visible").first
+    try:
+        if campo_id.count() and campo_id.is_visible():
+            return campo_id
+    except Exception:
+        pass
+
+    return None
+
+
 def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 20000):
     """Aguarda o campo de filtro 'CNPJ' ficar visível na tela de Participantes e o retorna."""
     limite = time.time() + (timeout_ms / 1000.0)
     while time.time() < limite:
-        lbl = page.locator("label:visible, span:visible, td:visible").filter(
-            has_text=re.compile(r"^\s*CNPJ\s*:?\s*$", re.IGNORECASE)
-        ).first
-        if lbl.count():
-            campo = lbl.locator(
-                "xpath=following::input[not(@type='hidden') and not(@type='submit') and not(@type='button')][1]"
-            ).first
-            try:
-                if campo.count() and campo.is_visible():
-                    return campo
-            except Exception:
-                pass
-
-        campo_id = page.locator("input[id*='cnpj' i]:visible, input[name*='cnpj' i]:visible").first
-        try:
-            if campo_id.count() and campo_id.is_visible():
-                return campo_id
-        except Exception:
-            pass
-
+        campo = _tentar_localizar_input_cnpj_imediato(page)
+        if campo is not None:
+            return campo
         time.sleep(0.25)
 
     raise RuntimeError("Campo de filtro 'CNPJ' não ficou visível na tela de Participantes.")
@@ -69,9 +77,39 @@ def _localizar_input_cnpj_filtro(page):
     return _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
 
 
+def _ja_esta_na_tela_consulta(page) -> bool:
+    """
+    Verifica se o título 'Participantes' e o campo de filtro CNPJ já estão visíveis
+    na área principal da tela (fora do menu lateral).
+    """
+    if _tentar_localizar_input_cnpj_imediato(page) is None:
+        return False
+
+    try:
+        titulos = page.locator(
+            "h1:visible, h2:visible, h3:visible, h4:visible, "
+            ".ui-panel-title:visible, .layout-content span:visible, "
+            ".layout-main span:visible, span:visible, div:visible"
+        ).filter(has_text=re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE))
+        for i in range(min(titulos.count(), 12)):
+            el = titulos.nth(i)
+            try:
+                box = el.bounding_box()
+            except Exception:
+                continue
+            if box and box["x"] > 220:
+                return True
+    except Exception:
+        pass
+
+    return False
+
+
 def _localizar_link_menu_lateral(page, padrao: re.Pattern):
     links = page.locator(
-        ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
+        ".layout-menu a:visible, .layout-menu span:visible, "
+        ".layout-menu-wrapper a:visible, .layout-menu-wrapper span:visible, "
+        ".ui-menu a:visible, aside a:visible, nav a:visible"
     ).filter(has_text=padrao)
     melhor = None
     melhor_x = 999999
@@ -83,20 +121,21 @@ def _localizar_link_menu_lateral(page, padrao: re.Pattern):
             continue
         if not box:
             continue
-        if box["x"] < 340 and box["x"] < melhor_x:
+        if box["x"] < 380 and box["x"] < melhor_x:
             melhor_x = box["x"]
             melhor = el
     return melhor
 
 
 def _localizar_consultar_de_participante(page, link_part):
-    """Localiza o link 'Consultar' pertencente especificamente ao submenu de 'Participante'."""
+    """Localiza o link/span 'Consultar' pertencente especificamente ao submenu de 'Participante'."""
     padrao_cons = re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)
 
     if link_part is not None:
-        # 1. Procura dentro do mesmo <li> pai de 'Participante'
         try:
-            dentro_li = link_part.locator("xpath=ancestor::li[1]//a").filter(has_text=padrao_cons)
+            dentro_li = link_part.locator("xpath=ancestor::li[1]//a | ancestor::li[1]//span").filter(
+                has_text=padrao_cons
+            )
             for i in range(dentro_li.count()):
                 cand = dentro_li.nth(i)
                 if cand.is_visible():
@@ -104,7 +143,6 @@ def _localizar_consultar_de_participante(page, link_part):
         except Exception:
             pass
 
-        # 2. Fallback por proximidade vertical logo abaixo de 'Participante' no menu esquerdo
         try:
             b_part = link_part.bounding_box()
         except Exception:
@@ -112,7 +150,9 @@ def _localizar_consultar_de_participante(page, link_part):
 
         if b_part:
             todos_cons = page.locator(
-                ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
+                ".layout-menu a:visible, .layout-menu span:visible, "
+                ".layout-menu-wrapper a:visible, .layout-menu-wrapper span:visible, "
+                "aside a:visible, nav a:visible"
             ).filter(has_text=padrao_cons)
             melhor = None
             melhor_dy = 999999
@@ -122,10 +162,10 @@ def _localizar_consultar_de_participante(page, link_part):
                     b_c = cand.bounding_box()
                 except Exception:
                     continue
-                if not b_c or b_c["x"] >= 340:
+                if not b_c or b_c["x"] >= 380:
                     continue
                 dy = b_c["y"] - b_part["y"]
-                if 0 < dy < 160 and dy < melhor_dy:
+                if 0 < dy < 180 and dy < melhor_dy:
                     melhor_dy = dy
                     melhor = cand
             if melhor is not None:
@@ -134,169 +174,189 @@ def _localizar_consultar_de_participante(page, link_part):
     return None
 
 
-def _abrir_cadastros_barra_lateral(page, controller: ExecutionController) -> bool:
+def _expandir_cadastros_barcelona(page, controller: ExecutionController) -> bool:
     """
-    Quando o menu lateral esquerdo está recolhido (barra fina de ícones),
-    passa o mouse e/ou clica no segundo ícone da barra lateral (Cadastros, abaixo da casinha).
+    No layout PrimeFaces Barcelona, clica diretamente no 2º item do menu lateral
+    (ul.layout-menu > li:nth-child(2) > a) usando force=True / dispatch_event('click')
+    e aguarda 1 segundo para a gaveta do menu expandir.
     """
     padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
+    seletores_segundo_item = [
+        "ul.layout-menu > li:nth-child(2) > a",
+        ".layout-menu-wrapper ul > li:nth-child(2) > a",
+        ".layout-menu > li:nth-child(2) > a",
+        "aside ul > li:nth-child(2) > a",
+    ]
 
-    # 1. Tenta por título/atributo explícito de Cadastros
-    por_titulo = page.locator(
-        ".layout-menu a[title*='Cadastro' i]:visible, "
-        "aside a[title*='Cadastro' i]:visible, "
-        "nav a[title*='Cadastro' i]:visible"
-    ).first
-    if por_titulo.count():
-        controller.log("  → Abrindo painel 'Cadastros' no menu lateral...", "info")
+    for sel in seletores_segundo_item:
+        item = page.locator(sel).first
+        if not item.count():
+            continue
+
+        controller.log(f"  → Menu recolhido: clicando no 2º item (Cadastros) via '{sel}'...", "info")
         try:
-            por_titulo.hover(timeout=3000)
-            time.sleep(0.35)
+            item.click(force=True, timeout=5000)
         except Exception:
             pass
-        if _localizar_link_menu_lateral(page, padrao_part) is None:
-            por_titulo.click(timeout=5000)
-            aguardar_rede(page, 2500)
-            time.sleep(0.45)
-        return True
+        time.sleep(1.0)
+        _emitir_tela(page, controller)
 
-    # 2. Localiza os ícones da barra lateral fina ordenados por Y (0 = casinha, 1 = pasta Cadastros)
-    candidatos = page.locator(
-        ".layout-menu > li > a:visible, "
-        ".layout-menu ul > li > a:visible, "
-        ".sidebar a:visible, "
-        "aside a:visible, "
-        "nav.layout-menu a:visible"
-    )
-    itens_barra = []
-    for i in range(candidatos.count()):
-        el = candidatos.nth(i)
+        if _localizar_link_menu_lateral(page, padrao_part) is not None:
+            return True
+
         try:
-            box = el.bounding_box()
-        except Exception:
-            continue
-        if not box:
-            continue
-        if box["x"] < 140 and box["y"] >= 45 and box["height"] >= 18:
-            itens_barra.append((round(box["y"]), round(box["x"]), i))
-
-    itens_barra.sort()
-    unicos = []
-    for y, x, idx in itens_barra:
-        if not unicos or abs(y - unicos[-1][0]) > 14:
-            unicos.append((y, x, idx))
-
-    if len(unicos) >= 2:
-        icone_cadastros = candidatos.nth(unicos[1][2])
-        controller.log("  → Menu recolhido: passando o mouse / clicando em 'Cadastros' (2º ícone)...", "info")
-        try:
-            icone_cadastros.scroll_into_view_if_needed()
-            icone_cadastros.hover(timeout=3000)
-            time.sleep(0.4)
+            item.dispatch_event("click")
         except Exception:
             pass
-        if _localizar_link_menu_lateral(page, padrao_part) is None:
-            icone_cadastros.click(timeout=5000)
-            aguardar_rede(page, 2500)
-            time.sleep(0.5)
-        return True
+        time.sleep(1.0)
+        _emitir_tela(page, controller)
+
+        if _localizar_link_menu_lateral(page, padrao_part) is not None:
+            return True
 
     return False
 
 
+def _plano_b_busca_global(page, controller: ExecutionController):
+    """
+    Plano B: utiliza a barra de busca global no topo (input[placeholder*='Busque']),
+    digita 'Consulta Participante' e clica no resultado correspondente.
+    """
+    controller.log("  → Plano B: pesquisando 'Consulta Participante' na busca global do topo...", "info")
+    campo_busca = page.locator(
+        "input[placeholder*='Busque' i]:visible, "
+        "input[placeholder*='Pesquis' i]:visible, "
+        "input[placeholder*='Procur' i]:visible"
+    ).first
+    campo_busca.wait_for(state="visible", timeout=6000)
+    campo_busca.scroll_into_view_if_needed()
+    campo_busca.click(force=True)
+    campo_busca.press("Control+A")
+    campo_busca.press("Backspace")
+    campo_busca.fill("")
+    campo_busca.press_sequentially("Consulta Participante", delay=30)
+    aguardar_rede(page, 4000)
+    time.sleep(0.8)
+    _emitir_tela(page, controller)
+
+    padrao_res = re.compile(r"Consulta\s+Participante", re.IGNORECASE)
+    resultado = page.locator(
+        ".ui-autocomplete-panel:visible .ui-autocomplete-item, "
+        "ul.ui-autocomplete-items:visible li, "
+        ".topbar-search-results a:visible, .search-results a:visible, "
+        "ul:visible li a:visible, div[role='option']:visible, a:visible, span:visible"
+    ).filter(has_text=padrao_res).first
+
+    if resultado.count() and resultado.is_visible(timeout=4000):
+        resultado.scroll_into_view_if_needed()
+        try:
+            resultado.click(force=True, timeout=6000)
+        except Exception:
+            resultado.dispatch_event("click")
+    else:
+        campo_busca.press("Enter")
+
+    aguardar_rede(page, 10000)
+    time.sleep(0.6)
+    _emitir_tela(page, controller)
+    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=15000)
+    _emitir_tela(page, controller)
+
+
 def retornar_para_consulta_participantes(page, controller: ExecutionController):
     """
-    Navega / retorna para a tela de Consulta de Participantes pelo menu lateral esquerdo
-    (sem usar page.goto, evitando bloqueio 403 Forbidden do InfoVia):
-      1. Se 'Consultar' (dentro de Participante) já estiver visível, clica nele.
-      2. Se o menu lateral estiver recolhido, passa o mouse/clica no 2º ícone (Cadastros).
-      3. Clica em 'Participante' para expandir o submenu.
-      4. Clica em 'Consultar' e aguarda o campo CNPJ ficar visível.
+    Retorna para a tela de Consulta de Participantes seguindo as regras do PrimeFaces Barcelona:
+      1. Se o título 'Participantes' e o campo CNPJ já estiverem visíveis, não toca no menu
+         (apenas limpa o campo CNPJ e segue direto).
+      2. Se 'Participante' não estiver visível, clica em ul.layout-menu > li:nth-child(2) > a
+         (force=True / dispatch_event) e aguarda 1s, depois clica em 'Participante' e 'Consultar'.
+      3. Plano B: caso o campo CNPJ ainda não apareça, usa a barra de busca global no topo.
     """
     controller.checkpoint()
-    controller.log("→ Navegando para Consulta de Participantes pelo menu lateral...", "info")
 
     try:
         page.keyboard.press("Escape")
     except Exception:
         pass
-    time.sleep(0.2)
+    time.sleep(0.15)
+
+    # 1. Verifica primeiro se já está na tela de consulta de Participantes
+    if _ja_esta_na_tela_consulta(page):
+        controller.log("→ Tela de Consulta de Participantes já visível. Limpando filtro CNPJ...", "info")
+        campo_cnpj = _tentar_localizar_input_cnpj_imediato(page)
+        if campo_cnpj is not None:
+            campo_cnpj.scroll_into_view_if_needed()
+            campo_cnpj.click()
+            campo_cnpj.press("Control+A")
+            campo_cnpj.press("Backspace")
+            campo_cnpj.fill("")
+        _emitir_tela(page, controller)
+        return
+
+    controller.log("→ Navegando para Consulta de Participantes pelo menu lateral...", "info")
     _emitir_tela(page, controller)
 
     padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
 
-    # 1. Verifica se 'Participante' e 'Consultar' já estão visíveis no menu lateral
-    link_part = _localizar_link_menu_lateral(page, padrao_part)
-    link_cons = _localizar_consultar_de_participante(page, link_part)
-
-    if link_cons is not None:
-        controller.log("  → Item 'Consultar' (Participante) já visível. Clicando...", "info")
-        link_cons.scroll_into_view_if_needed()
-        link_cons.click(timeout=6000)
-        aguardar_rede(page, 8000)
-        time.sleep(0.5)
-        _emitir_tela(page, controller)
-        _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
-        _emitir_tela(page, controller)
-        return
-
-    # 2. Se 'Participante' não está visível, abre 'Cadastros' na barra lateral recolhida (ou clicando no texto)
-    if link_part is None:
-        _abrir_cadastros_barra_lateral(page, controller)
-        _emitir_tela(page, controller)
+    try:
         link_part = _localizar_link_menu_lateral(page, padrao_part)
-
-    if link_part is None:
-        link_cad = _localizar_link_menu_lateral(page, re.compile(r"^\s*Cadastros?\s*$", re.IGNORECASE))
-        if link_cad is not None:
-            link_cad.scroll_into_view_if_needed()
-            link_cad.click(timeout=5000)
-            aguardar_rede(page, 2500)
-            time.sleep(0.45)
-            _emitir_tela(page, controller)
-            link_part = _localizar_link_menu_lateral(page, padrao_part)
-
-    # Fallback exclusivo da tela inicial caso haja o card 'Consulta Participante'
-    if link_part is None:
-        card = page.locator("a:visible, button:visible, div:visible, span:visible").filter(
-            has_text=re.compile(r"^\s*Consulta\s+Participante\s*$", re.IGNORECASE)
-        ).first
-        if card.count() and card.is_visible(timeout=1000):
-            controller.log("  → Clicando no card 'Consulta Participante'...", "info")
-            card.scroll_into_view_if_needed()
-            card.click(timeout=6000)
-            aguardar_rede(page, 8000)
-            time.sleep(0.5)
-            _emitir_tela(page, controller)
-            _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
-            _emitir_tela(page, controller)
-            return
-        raise RuntimeError("Item 'Participante' não encontrado no menu lateral esquerdo.")
-
-    # 3. Clica em 'Participante' para expandir o submenu (caso 'Consultar' ainda não esteja aberto)
-    link_cons = _localizar_consultar_de_participante(page, link_part)
-    if link_cons is None:
-        controller.log("  → Expandindo submenu 'Participante'...", "info")
-        link_part.scroll_into_view_if_needed()
-        link_part.click(timeout=6000)
-        aguardar_rede(page, 3000)
-        time.sleep(0.5)
-        _emitir_tela(page, controller)
         link_cons = _localizar_consultar_de_participante(page, link_part)
 
-    if link_cons is None:
-        raise RuntimeError("Submenu 'Consultar' não apareceu abaixo de 'Participante'.")
+        # Se 'Consultar' dentro de Participante já está visível, clica direto nele
+        if link_cons is not None:
+            controller.log("  → Item 'Consultar' (Participante) já visível. Clicando...", "info")
+            link_cons.scroll_into_view_if_needed()
+            link_cons.click(force=True, timeout=6000)
+            aguardar_rede(page, 10000)
+            time.sleep(0.5)
+            _emitir_tela(page, controller)
+            _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+            _emitir_tela(page, controller)
+            return
 
-    # 4. Clica em 'Consultar' e aguarda o campo CNPJ ficar visível
-    controller.log("  → Clicando em 'Consultar'...", "info")
-    link_cons.scroll_into_view_if_needed()
-    link_cons.click(timeout=6000)
-    aguardar_rede(page, 8000)
-    time.sleep(0.5)
-    _emitir_tela(page, controller)
+        # 2. Se 'Participante' não está visível, abre o 2º item (Cadastros) do layout Barcelona
+        if link_part is None:
+            _expandir_cadastros_barcelona(page, controller)
+            link_part = _localizar_link_menu_lateral(page, padrao_part)
 
-    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
-    _emitir_tela(page, controller)
+        if link_part is None:
+            raise RuntimeError("Item 'Participante' não ficou visível após clicar no 2º item do menu.")
+
+        # 3. Clica em 'Participante' para abrir o submenu (se 'Consultar' ainda não estiver visível)
+        link_cons = _localizar_consultar_de_participante(page, link_part)
+        if link_cons is None:
+            controller.log("  → Clicando em 'Participante' no menu lateral...", "info")
+            link_part.scroll_into_view_if_needed()
+            try:
+                link_part.click(force=True, timeout=6000)
+            except Exception:
+                link_part.dispatch_event("click")
+            aguardar_rede(page, 3000)
+            time.sleep(0.5)
+            _emitir_tela(page, controller)
+            link_cons = _localizar_consultar_de_participante(page, link_part)
+
+        if link_cons is None:
+            raise RuntimeError("Submenu 'Consultar' não apareceu abaixo de 'Participante'.")
+
+        # 4. Clica em 'Consultar' e aguarda o campo CNPJ aparecer
+        controller.log("  → Clicando em 'Consultar'...", "info")
+        link_cons.scroll_into_view_if_needed()
+        try:
+            link_cons.click(force=True, timeout=6000)
+        except Exception:
+            link_cons.dispatch_event("click")
+        aguardar_rede(page, 10000)
+        time.sleep(0.6)
+        _emitir_tela(page, controller)
+        _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+        _emitir_tela(page, controller)
+
+    except ExecutionCancelledError:
+        raise
+    except Exception as menu_err:
+        controller.log(f"  ⚠ Menu lateral não abriu a consulta ({menu_err}). Tentando Plano B...", "warning")
+        _plano_b_busca_global(page, controller)
 
 
 def ir_para_consulta_participantes(page, controller: ExecutionController):
