@@ -177,15 +177,15 @@ class SidebarFrame(ctk.CTkFrame):
             anchor="w",
         ).grid(row=1, column=0, sticky="w")
 
-        self.var_modo_nav = ctk.StringVar(value=modo_nav_inicial)
-        self.seg_nav = ctk.CTkSegmentedButton(
+        ctk.CTkLabel(
             sec_config,
-            values=["Oculto", "Visível"],
-            variable=self.var_modo_nav,
+            text="Oculto · Painel Ao Vivo Embutido",
+            font=FONTS["body_bold"],
+            text_color=COLORS["accent"],
+            fg_color=COLORS["bg_subtle"],
+            corner_radius=6,
             height=32,
-            font=FONTS["caption"],
-        )
-        self.seg_nav.grid(row=2, column=0, sticky="ew", pady=(4, 12))
+        ).grid(row=2, column=0, sticky="ew", pady=(4, 12))
 
         ctk.CTkLabel(
             sec_config,
@@ -323,11 +323,10 @@ class SidebarFrame(ctk.CTkFrame):
         )
 
     def navegador_oculto(self) -> bool:
-        return self.var_modo_nav.get() == "Oculto"
+        return True
 
     def definir_bloqueio_execucao(self, bloqueado: bool):
         estado = "disabled" if bloqueado else "normal"
         self.combo_empresa.configure(state=estado)
         self.entry_usuario.configure(state=estado)
         self.entry_senha.configure(state=estado)
-        self.seg_nav.configure(state=estado)

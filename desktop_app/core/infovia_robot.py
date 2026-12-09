@@ -41,21 +41,47 @@ from core.formatters import (
 )
 
 
-def _iniciar_navegador(playwright_ctx, headless: bool, log):
+def _iniciar_navegador(playwright_ctx, headless: bool = True, log=None):
+    # Sempre oculto para não sobrepor janela externa; exibição ocorre no painel Ao Vivo embutido
+    args = [
+        "--disable-blink-features=AutomationControlled",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
     for channel in ("chrome", "msedge", None):
         try:
-            kwargs = {"headless": headless, "slow_mo": 30}
+            kwargs = {"headless": True, "slow_mo": 30, "args": args}
             if channel:
                 kwargs["channel"] = channel
             browser = playwright_ctx.chromium.launch(**kwargs)
             nome = channel or "chromium"
-            log(f"🌐 Navegador iniciado ({nome}, {'oculto' if headless else 'visível'}).", "info")
+            if log:
+                log(f"🌐 Navegador iniciado em segundo plano ({nome} oculto · Ao Vivo ativo).", "info")
             return browser
         except Exception:
             continue
     raise RuntimeError(
         "Nenhum navegador compatível encontrado (Chrome, Edge ou Chromium do Playwright)."
     )
+
+
+def _criar_contexto_e_pagina(browser):
+    context = browser.new_context(
+        viewport={"width": 1366, "height": 860},
+        locale="pt-BR",
+        timezone_id="America/Sao_Paulo",
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        ),
+    )
+    context.add_init_script(
+        "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+    )
+    page = context.new_page()
+    page.set_default_timeout(TIMEOUT_MS)
+    return context, page
 
 
 def login(page, usuario: str, senha: str, controller: ExecutionController):
@@ -681,10 +707,8 @@ def executar_lote(
         return pd.DataFrame(resultados)
 
     with sync_playwright() as p:
-        browser = _iniciar_navegador(p, headless=headless, log=controller.log)
-        context = browser.new_context(viewport={"width": 1366, "height": 860})
-        page = context.new_page()
-        page.set_default_timeout(TIMEOUT_MS)
+        browser = _iniciar_navegador(p, headless=True, log=controller.log)
+        context, page = _criar_contexto_e_pagina(browser)
 
         try:
             controller.progress(0.02, "Realizando login no ERP InfoVia...")

@@ -417,15 +417,13 @@ class EnderecosWorkspace(ctk.CTkFrame):
             on_frame=lambda img: self._ui_queue.put(("frame", img)),
             on_result_row=lambda _: self._ui_queue.put(("refresh_metrics",)),
         )
-        ocultar = self.sidebar.navegador_oculto()
-
         def worker():
             df_res = executar_atualizacao_enderecos_erp(
                 usuario=usuario,
                 senha=senha,
                 participantes=self._participantes,
                 controller=self._controller,
-                headless=ocultar,
+                headless=True,
             )
             self._ui_queue.put(("done_erp", df_res))
 

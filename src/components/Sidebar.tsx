@@ -115,29 +115,8 @@ export function Sidebar({
             <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
               Modo do navegador Playwright
             </span>
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
-              <button
-                type="button"
-                onClick={() => onChangeBrowserMode('oculto')}
-                className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  browserMode === 'oculto'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                Oculto
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeBrowserMode('visivel')}
-                className={`py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  browserMode === 'visivel'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-              >
-                Visível
-              </button>
+            <div className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-blue-600 dark:text-blue-400">
+              Oculto · Painel Ao Vivo Embutido
             </div>
           </div>
 

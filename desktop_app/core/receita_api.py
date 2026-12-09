@@ -124,6 +124,13 @@ def comparar_enderecos(pdf_end: EnderecoInfo, rec_end: EnderecoInfo) -> list[str
     if _norm_numero(pdf_end.numero) != _norm_numero(rec_end.numero):
         divergencias.append(f"Número ({pdf_end.numero or 'vazio'} -> {rec_end.numero})")
 
+    if _norm_campo(pdf_end.complemento) != _norm_campo(rec_end.complemento) and (
+        _norm_campo(rec_end.complemento) or _norm_campo(pdf_end.complemento)
+    ):
+        divergencias.append(
+            f"Complemento ({pdf_end.complemento or 'vazio'} -> {rec_end.complemento or 'vazio'})"
+        )
+
     return divergencias
 
 
