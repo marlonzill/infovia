@@ -53,7 +53,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
             row_arq,
             text="Selecionar PDF (Participantes)",
             height=38,
-            width=230,
+            width=210,
             fg_color=COLORS["bg_subtle"],
             hover_color=COLORS["border"],
             border_width=1,
@@ -62,7 +62,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
             font=FONTS["body_bold"],
             command=self._selecionar_pdf,
         )
-        self.btn_pdf.grid(row=0, column=0, padx=(0, 12))
+        self.btn_pdf.grid(row=0, column=0, padx=(0, 10))
 
         self.lbl_pdf = ctk.CTkLabel(
             row_arq,
@@ -80,46 +80,59 @@ class EnderecosWorkspace(ctk.CTkFrame):
             acoes,
             text="1. Consultar Receita",
             height=38,
-            width=165,
+            width=150,
             fg_color=COLORS["accent"],
             hover_color=COLORS["accent_hover"],
             font=FONTS["body_bold"],
             state="disabled",
             command=self._iniciar_consulta_receita,
         )
-        self.btn_consultar.pack(side="left", padx=(0, 8))
+        self.btn_consultar.pack(side="left", padx=(0, 6))
 
         self.btn_atualizar_erp = ctk.CTkButton(
             acoes,
             text="2. Atualizar no InfoVia",
             height=38,
-            width=175,
+            width=165,
             fg_color=COLORS["success"],
             hover_color=COLORS["success_hover"],
             font=FONTS["body_bold"],
             state="disabled",
-            command=self._iniciar_atualizacao_erp,
+            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=False),
         )
-        self.btn_atualizar_erp.pack(side="left", padx=(0, 8))
+        self.btn_atualizar_erp.pack(side="left", padx=(0, 6))
+
+        self.btn_reprocessar_erros = ctk.CTkButton(
+            acoes,
+            text="Reprocessar Erros (0)",
+            height=38,
+            width=165,
+            fg_color=COLORS["warning"],
+            hover_color=COLORS["warning_hover"],
+            font=FONTS["body_bold"],
+            state="disabled",
+            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=True),
+        )
+        self.btn_reprocessar_erros.pack(side="left", padx=(0, 6))
 
         self.btn_pausar = ctk.CTkButton(
             acoes,
             text="Pausar",
             height=38,
-            width=90,
+            width=82,
             fg_color=COLORS["warning"],
             hover_color=COLORS["warning_hover"],
             font=FONTS["body_bold"],
             state="disabled",
             command=self._alternar_pausa,
         )
-        self.btn_pausar.pack(side="left", padx=(0, 8))
+        self.btn_pausar.pack(side="left", padx=(0, 6))
 
         self.btn_cancelar = ctk.CTkButton(
             acoes,
             text="Cancelar",
             height=38,
-            width=95,
+            width=88,
             fg_color=COLORS["danger"],
             hover_color=COLORS["danger_hover"],
             font=FONTS["body_bold"],
@@ -200,7 +213,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
         self.var_filtro_status = ctk.StringVar(value="Todos")
         self.seg_filtro = ctk.CTkSegmentedButton(
             barra_lista,
-            values=["Todos", "Divergentes", "Jurídicas", "Ignorados (PF)"],
+            values=["Todos", "Divergentes", "Com Erro", "Jurídicas", "Ignorados (PF)"],
             variable=self.var_filtro_status,
             command=lambda _: self._renderizar_tabela(),
             height=30,
@@ -274,12 +287,37 @@ class EnderecosWorkspace(ctk.CTkFrame):
         self._renderizar_tabela()
 
         pj_validas = sum(1 for p in participantes if p.status == "Aguardando Consulta")
-        self.btn_consultar.configure(state="normal" if pj_validas > 0 else "disabled")
-        self.btn_atualizar_erp.configure(state="disabled")
+        self._atualizar_botoes_acao()
         self.btn_exportar.configure(state="normal")
         self.lbl_prog.configure(text=f"PDF lido: {len(participantes)} participantes ({pj_validas} Jurídicas aptas para consulta).")
         self.progress.set(0.0)
         self.tabs.set("Participantes Extraídos")
+
+    def _contar_erros_erp(self) -> int:
+        return sum(
+            1
+            for p in self._participantes
+            if p.selecionado and p.endereco_receita is not None and p.status == "Erro ERP"
+        )
+
+    def _atualizar_botoes_acao(self):
+        pj_validas = sum(1 for p in self._participantes if p.status == "Aguardando Consulta")
+        divs = sum(
+            1
+            for p in self._participantes
+            if p.selecionado and p.endereco_receita is not None and p.status == "Divergente (Atualizar)"
+        )
+        erros = self._contar_erros_erp()
+
+        self.btn_reprocessar_erros.configure(text=f"Reprocessar Erros ({erros})")
+        if self._executando:
+            self.btn_consultar.configure(state="disabled")
+            self.btn_atualizar_erp.configure(state="disabled")
+            self.btn_reprocessar_erros.configure(state="disabled")
+        else:
+            self.btn_consultar.configure(state="normal" if pj_validas > 0 else "disabled")
+            self.btn_atualizar_erp.configure(state="normal" if divs > 0 else "disabled")
+            self.btn_reprocessar_erros.configure(state="normal" if erros > 0 else "disabled")
 
     def _atualizar_metricas(self):
         total = len(self._participantes)
@@ -299,6 +337,8 @@ class EnderecosWorkspace(ctk.CTkFrame):
         lista = self._participantes
         if filtro == "Divergentes":
             lista = [p for p in lista if p.status == "Divergente (Atualizar)"]
+        elif filtro == "Com Erro":
+            lista = [p for p in lista if "Erro" in p.status]
         elif filtro == "Jurídicas":
             lista = [p for p in lista if p.tipo == "Jurídica"]
         elif filtro == "Ignorados (PF)":
@@ -362,9 +402,9 @@ class EnderecosWorkspace(ctk.CTkFrame):
         self._executando = travar
         estado_idle = "disabled" if travar else "normal"
         self.btn_pdf.configure(state=estado_idle)
-        self.btn_consultar.configure(state=estado_idle)
         self.btn_pausar.configure(state="normal" if travar else "disabled", text="Pausar", fg_color=COLORS["warning"])
         self.btn_cancelar.configure(state="normal" if travar else "disabled")
+        self._atualizar_botoes_acao()
         self.sidebar.definir_bloqueio_execucao(travar)
         if self.on_lock_change:
             self.on_lock_change(travar)
@@ -376,7 +416,6 @@ class EnderecosWorkspace(ctk.CTkFrame):
         self.log_panel.limpar()
         self.erp_viewer.resetar()
         self._travar_controles(True)
-        self.btn_atualizar_erp.configure(state="disabled")
         self.tabs.set("Execução & Logs")
 
         self._controller = ExecutionController(
@@ -391,7 +430,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _iniciar_atualizacao_erp(self):
+    def _iniciar_atualizacao_erp(self, apenas_erros: bool = False):
         if self._executando or not self._participantes:
             return
         _, usuario, senha = self.sidebar.obter_credenciais()
@@ -399,16 +438,25 @@ class EnderecosWorkspace(ctk.CTkFrame):
             messagebox.showwarning("Credenciais", "Informe Usuário e Senha na barra lateral antes de atualizar o ERP.")
             return
 
-        divergentes = [p for p in self._participantes if p.status == "Divergente (Atualizar)"]
-        if not divergentes:
-            messagebox.showinfo("Endereços", "Não há participantes divergentes para atualizar no InfoVia.")
+        status_alvo = "Erro ERP" if apenas_erros else "Divergente (Atualizar)"
+        fila_alvo = [
+            p
+            for p in self._participantes
+            if p.selecionado and p.endereco_receita is not None and p.status == status_alvo
+        ]
+        if not fila_alvo:
+            msg = (
+                "Não há participantes com erro para reprocessar."
+                if apenas_erros
+                else "Não há participantes divergentes para atualizar no InfoVia."
+            )
+            messagebox.showinfo("Endereços", msg)
             return
 
         self._inicio_ts = time.time()
         self.log_panel.limpar()
         self.erp_viewer.resetar()
         self._travar_controles(True)
-        self.btn_atualizar_erp.configure(state="disabled")
         self.tabs.set("Execução & Logs")
 
         self._controller = ExecutionController(
@@ -417,6 +465,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
             on_frame=lambda img: self._ui_queue.put(("frame", img)),
             on_result_row=lambda _: self._ui_queue.put(("refresh_metrics",)),
         )
+
         def worker():
             df_res = executar_atualizacao_enderecos_erp(
                 usuario=usuario,
@@ -424,10 +473,21 @@ class EnderecosWorkspace(ctk.CTkFrame):
                 participantes=self._participantes,
                 controller=self._controller,
                 headless=True,
+                apenas_erros=apenas_erros,
             )
-            self._ui_queue.put(("done_erp", df_res))
+            self._ui_queue.put(("done_erp", df_res, self._controller.is_cancelled))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _perguntar_reprocessar_erros(self, qtd_erros: int):
+        if self._executando or qtd_erros <= 0:
+            return
+        if messagebox.askyesno(
+            "Reprocessar Erros",
+            f"{qtd_erros} participante(s) falharam durante a atualização.\n"
+            "Deseja tentar reprocessar apenas os que deram erro?",
+        ):
+            self._iniciar_atualizacao_erp(apenas_erros=True)
 
     def _alternar_pausa(self):
         if not self._controller or not self._executando:
@@ -462,21 +522,24 @@ class EnderecosWorkspace(ctk.CTkFrame):
                     self.erp_viewer.atualizar_imagem(ev[1])
                 elif tipo == "refresh_metrics":
                     self._atualizar_metricas()
+                    self._atualizar_botoes_acao()
                 elif tipo == "done_receita":
                     self._travar_controles(False)
                     self._atualizar_metricas()
                     self._renderizar_tabela()
-                    divs = sum(1 for p in self._participantes if p.status == "Divergente (Atualizar)")
-                    self.btn_atualizar_erp.configure(state="normal" if divs > 0 else "disabled")
+                    self._atualizar_botoes_acao()
                     self.btn_exportar.configure(state="normal")
                     self.tabs.set("Participantes Extraídos")
                 elif tipo == "done_erp":
+                    cancelado = bool(ev[2]) if len(ev) > 2 else False
                     self._travar_controles(False)
                     self._atualizar_metricas()
                     self._renderizar_tabela()
+                    self._atualizar_botoes_acao()
                     self.btn_exportar.configure(state="normal")
-                    divs = sum(1 for p in self._participantes if p.status == "Divergente (Atualizar)")
-                    self.btn_atualizar_erp.configure(state="normal" if divs > 0 else "disabled")
+                    qtd_erros = self._contar_erros_erp()
+                    if not cancelado and qtd_erros > 0:
+                        self.after(120, lambda n=qtd_erros: self._perguntar_reprocessar_erros(n))
         except queue.Empty:
             pass
         finally:

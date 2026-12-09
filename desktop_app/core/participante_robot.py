@@ -5,7 +5,7 @@ import unicodedata
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
-from config import MAX_ERROS_SEGUIDOS, URL_LISTA_PARTICIPANTES, get_screenshots_dir
+from config import MAX_ERROS_SEGUIDOS, get_screenshots_dir
 from core.erp_selectors import (
     aguardar_rede,
     verificar_alertas_erro_erp,
@@ -36,7 +36,7 @@ def _emitir_tela(page, controller: ExecutionController):
     controller.emit_frame(page)
 
 
-def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 12000):
+def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 20000):
     """Aguarda o campo de filtro 'CNPJ' ficar visível na tela de Participantes e o retorna."""
     limite = time.time() + (timeout_ms / 1000.0)
     while time.time() < limite:
@@ -66,27 +66,236 @@ def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 12000):
 
 
 def _localizar_input_cnpj_filtro(page):
-    return _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+    return _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
+
+
+def _localizar_link_menu_lateral(page, padrao: re.Pattern):
+    links = page.locator(
+        ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
+    ).filter(has_text=padrao)
+    melhor = None
+    melhor_x = 999999
+    for i in range(links.count()):
+        el = links.nth(i)
+        try:
+            box = el.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        if box["x"] < 340 and box["x"] < melhor_x:
+            melhor_x = box["x"]
+            melhor = el
+    return melhor
+
+
+def _localizar_consultar_de_participante(page, link_part):
+    """Localiza o link 'Consultar' pertencente especificamente ao submenu de 'Participante'."""
+    padrao_cons = re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)
+
+    if link_part is not None:
+        # 1. Procura dentro do mesmo <li> pai de 'Participante'
+        try:
+            dentro_li = link_part.locator("xpath=ancestor::li[1]//a").filter(has_text=padrao_cons)
+            for i in range(dentro_li.count()):
+                cand = dentro_li.nth(i)
+                if cand.is_visible():
+                    return cand
+        except Exception:
+            pass
+
+        # 2. Fallback por proximidade vertical logo abaixo de 'Participante' no menu esquerdo
+        try:
+            b_part = link_part.bounding_box()
+        except Exception:
+            b_part = None
+
+        if b_part:
+            todos_cons = page.locator(
+                ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
+            ).filter(has_text=padrao_cons)
+            melhor = None
+            melhor_dy = 999999
+            for i in range(todos_cons.count()):
+                cand = todos_cons.nth(i)
+                try:
+                    b_c = cand.bounding_box()
+                except Exception:
+                    continue
+                if not b_c or b_c["x"] >= 340:
+                    continue
+                dy = b_c["y"] - b_part["y"]
+                if 0 < dy < 160 and dy < melhor_dy:
+                    melhor_dy = dy
+                    melhor = cand
+            if melhor is not None:
+                return melhor
+
+    return None
+
+
+def _abrir_cadastros_barra_lateral(page, controller: ExecutionController) -> bool:
+    """
+    Quando o menu lateral esquerdo está recolhido (barra fina de ícones),
+    passa o mouse e/ou clica no segundo ícone da barra lateral (Cadastros, abaixo da casinha).
+    """
+    padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
+
+    # 1. Tenta por título/atributo explícito de Cadastros
+    por_titulo = page.locator(
+        ".layout-menu a[title*='Cadastro' i]:visible, "
+        "aside a[title*='Cadastro' i]:visible, "
+        "nav a[title*='Cadastro' i]:visible"
+    ).first
+    if por_titulo.count():
+        controller.log("  → Abrindo painel 'Cadastros' no menu lateral...", "info")
+        try:
+            por_titulo.hover(timeout=3000)
+            time.sleep(0.35)
+        except Exception:
+            pass
+        if _localizar_link_menu_lateral(page, padrao_part) is None:
+            por_titulo.click(timeout=5000)
+            aguardar_rede(page, 2500)
+            time.sleep(0.45)
+        return True
+
+    # 2. Localiza os ícones da barra lateral fina ordenados por Y (0 = casinha, 1 = pasta Cadastros)
+    candidatos = page.locator(
+        ".layout-menu > li > a:visible, "
+        ".layout-menu ul > li > a:visible, "
+        ".sidebar a:visible, "
+        "aside a:visible, "
+        "nav.layout-menu a:visible"
+    )
+    itens_barra = []
+    for i in range(candidatos.count()):
+        el = candidatos.nth(i)
+        try:
+            box = el.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        if box["x"] < 140 and box["y"] >= 45 and box["height"] >= 18:
+            itens_barra.append((round(box["y"]), round(box["x"]), i))
+
+    itens_barra.sort()
+    unicos = []
+    for y, x, idx in itens_barra:
+        if not unicos or abs(y - unicos[-1][0]) > 14:
+            unicos.append((y, x, idx))
+
+    if len(unicos) >= 2:
+        icone_cadastros = candidatos.nth(unicos[1][2])
+        controller.log("  → Menu recolhido: passando o mouse / clicando em 'Cadastros' (2º ícone)...", "info")
+        try:
+            icone_cadastros.scroll_into_view_if_needed()
+            icone_cadastros.hover(timeout=3000)
+            time.sleep(0.4)
+        except Exception:
+            pass
+        if _localizar_link_menu_lateral(page, padrao_part) is None:
+            icone_cadastros.click(timeout=5000)
+            aguardar_rede(page, 2500)
+            time.sleep(0.5)
+        return True
+
+    return False
 
 
 def retornar_para_consulta_participantes(page, controller: ExecutionController):
     """
-    Abre ou retorna diretamente para a tela de consulta de Participantes via URL exata
-    e aguarda o campo de filtro CNPJ ficar visível na tela.
+    Navega / retorna para a tela de Consulta de Participantes pelo menu lateral esquerdo
+    (sem usar page.goto, evitando bloqueio 403 Forbidden do InfoVia):
+      1. Se 'Consultar' (dentro de Participante) já estiver visível, clica nele.
+      2. Se o menu lateral estiver recolhido, passa o mouse/clica no 2º ícone (Cadastros).
+      3. Clica em 'Participante' para expandir o submenu.
+      4. Clica em 'Consultar' e aguarda o campo CNPJ ficar visível.
     """
     controller.checkpoint()
-    controller.log(f"→ Abrindo Consulta de Participantes ({URL_LISTA_PARTICIPANTES})...", "info")
+    controller.log("→ Navegando para Consulta de Participantes pelo menu lateral...", "info")
 
     try:
         page.keyboard.press("Escape")
     except Exception:
         pass
-
-    page.goto(URL_LISTA_PARTICIPANTES, wait_until="networkidle")
-    aguardar_rede(page, 4000)
+    time.sleep(0.2)
     _emitir_tela(page, controller)
 
-    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+    padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
+
+    # 1. Verifica se 'Participante' e 'Consultar' já estão visíveis no menu lateral
+    link_part = _localizar_link_menu_lateral(page, padrao_part)
+    link_cons = _localizar_consultar_de_participante(page, link_part)
+
+    if link_cons is not None:
+        controller.log("  → Item 'Consultar' (Participante) já visível. Clicando...", "info")
+        link_cons.scroll_into_view_if_needed()
+        link_cons.click(timeout=6000)
+        aguardar_rede(page, 8000)
+        time.sleep(0.5)
+        _emitir_tela(page, controller)
+        _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
+        _emitir_tela(page, controller)
+        return
+
+    # 2. Se 'Participante' não está visível, abre 'Cadastros' na barra lateral recolhida (ou clicando no texto)
+    if link_part is None:
+        _abrir_cadastros_barra_lateral(page, controller)
+        _emitir_tela(page, controller)
+        link_part = _localizar_link_menu_lateral(page, padrao_part)
+
+    if link_part is None:
+        link_cad = _localizar_link_menu_lateral(page, re.compile(r"^\s*Cadastros?\s*$", re.IGNORECASE))
+        if link_cad is not None:
+            link_cad.scroll_into_view_if_needed()
+            link_cad.click(timeout=5000)
+            aguardar_rede(page, 2500)
+            time.sleep(0.45)
+            _emitir_tela(page, controller)
+            link_part = _localizar_link_menu_lateral(page, padrao_part)
+
+    # Fallback exclusivo da tela inicial caso haja o card 'Consulta Participante'
+    if link_part is None:
+        card = page.locator("a:visible, button:visible, div:visible, span:visible").filter(
+            has_text=re.compile(r"^\s*Consulta\s+Participante\s*$", re.IGNORECASE)
+        ).first
+        if card.count() and card.is_visible(timeout=1000):
+            controller.log("  → Clicando no card 'Consulta Participante'...", "info")
+            card.scroll_into_view_if_needed()
+            card.click(timeout=6000)
+            aguardar_rede(page, 8000)
+            time.sleep(0.5)
+            _emitir_tela(page, controller)
+            _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
+            _emitir_tela(page, controller)
+            return
+        raise RuntimeError("Item 'Participante' não encontrado no menu lateral esquerdo.")
+
+    # 3. Clica em 'Participante' para expandir o submenu (caso 'Consultar' ainda não esteja aberto)
+    link_cons = _localizar_consultar_de_participante(page, link_part)
+    if link_cons is None:
+        controller.log("  → Expandindo submenu 'Participante'...", "info")
+        link_part.scroll_into_view_if_needed()
+        link_part.click(timeout=6000)
+        aguardar_rede(page, 3000)
+        time.sleep(0.5)
+        _emitir_tela(page, controller)
+        link_cons = _localizar_consultar_de_participante(page, link_part)
+
+    if link_cons is None:
+        raise RuntimeError("Submenu 'Consultar' não apareceu abaixo de 'Participante'.")
+
+    # 4. Clica em 'Consultar' e aguarda o campo CNPJ ficar visível
+    controller.log("  → Clicando em 'Consultar'...", "info")
+    link_cons.scroll_into_view_if_needed()
+    link_cons.click(timeout=6000)
+    aguardar_rede(page, 8000)
+    time.sleep(0.5)
+    _emitir_tela(page, controller)
+
+    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=20000)
     _emitir_tela(page, controller)
 
 
@@ -102,10 +311,11 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
             for idx in range(ths.count()):
                 if re.search(r"\bEditar\b", ths.nth(idx).inner_text() or "", re.IGNORECASE):
                     celula = linha.locator("td").nth(idx)
-                    btn = celula.locator("a, button, span[role='button']").first
+                    btn = celula.locator("a:visible, button:visible, span[role='button']:visible").first
                     if btn.count():
                         btn.scroll_into_view_if_needed()
-                        btn.click(timeout=4000)
+                        btn.wait_for(state="visible", timeout=8000)
+                        btn.click(timeout=10000)
                         return
         except Exception:
             pass
@@ -122,7 +332,8 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
     btn_lapis = linha.locator(seletores_lapis).first
     if btn_lapis.count():
         btn_lapis.scroll_into_view_if_needed()
-        btn_lapis.click(timeout=4000)
+        btn_lapis.wait_for(state="visible", timeout=8000)
+        btn_lapis.click(timeout=10000)
         return
 
     botoes = linha.locator("td a:visible, td button:visible")
@@ -132,7 +343,8 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
         classes = (b.get_attribute("class") or "") + " " + (b.get_attribute("title") or "")
         if "trash" not in classes.lower() and "excluir" not in classes.lower():
             b.scroll_into_view_if_needed()
-            b.click(timeout=4000)
+            b.wait_for(state="visible", timeout=8000)
+            b.click(timeout=10000)
             return
 
     raise RuntimeError("Ícone de lápis azul (Editar) não encontrado na linha.")
@@ -157,15 +369,15 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
     _emitir_tela(page, controller)
 
     btn_consultar = page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first
-    btn_consultar.wait_for(state="visible", timeout=6000)
+    btn_consultar.wait_for(state="visible", timeout=10000)
     btn_consultar.click()
-    aguardar_rede(page, 6000)
+    aguardar_rede(page, 10000)
     time.sleep(0.6)
     _emitir_tela(page, controller)
 
     tabela = page.locator(".ui-datatable:visible, table:has(tbody.ui-datatable-data):visible").first
     linhas = tabela.locator("tbody.ui-datatable-data tr:visible")
-    linhas.first.wait_for(state="visible", timeout=8000)
+    linhas.first.wait_for(state="visible", timeout=15000)
 
     total = linhas.count()
     linha_alvo = None
@@ -186,13 +398,18 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
 
     controller.log(f"  → Código {cod_alvo} localizado na tabela. Abrindo edição...", "info")
     _clicar_lapis_editar_linha(linha_alvo, tabela)
-    aguardar_rede(page, 6000)
-    time.sleep(0.7)
+    aguardar_rede(page, 12000)
+    time.sleep(0.8)
     _emitir_tela(page, controller)
 
-    page.get_by_text(re.compile(r"Altera[çc][ãa]o\s+de\s+Participante|Endere[çc]os", re.IGNORECASE)).first.wait_for(
-        state="visible", timeout=10000
-    )
+    indicador_edicao = page.locator(
+        "h1:visible, h2:visible, h3:visible, span:visible, div:visible, a:visible, "
+        ".ui-panel-title:visible, .ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible"
+    ).filter(
+        has_text=re.compile(r"Altera[çc][ãa]o\s+de\s+Participante|^\s*Endere[çc]os?\s*$", re.IGNORECASE)
+    ).first
+    indicador_edicao.wait_for(state="visible", timeout=20000)
+    _emitir_tela(page, controller)
 
 
 def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController):
@@ -202,19 +419,19 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
     cabecalho = page.locator(
         ".ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible, h3:visible"
     ).filter(has_text=re.compile(r"^\s*Endere[çc]os?\s*$", re.IGNORECASE)).first
-    cabecalho.wait_for(state="visible", timeout=8000)
+    cabecalho.wait_for(state="visible", timeout=20000)
     cabecalho.scroll_into_view_if_needed()
 
     aria_exp = (cabecalho.get_attribute("aria-expanded") or "").lower()
     classes = (cabecalho.get_attribute("class") or "").lower()
     if aria_exp == "false" or ("ui-accordion-header" in classes and "ui-state-active" not in classes):
         cabecalho.click()
-        aguardar_rede(page, 3000)
-        time.sleep(0.5)
+        aguardar_rede(page, 6000)
+        time.sleep(0.6)
     elif "ui-tabs" in classes or cabecalho.evaluate("el => el.tagName === 'A'"):
         cabecalho.click()
-        aguardar_rede(page, 3000)
-        time.sleep(0.5)
+        aguardar_rede(page, 6000)
+        time.sleep(0.6)
 
     _emitir_tela(page, controller)
 
@@ -224,11 +441,11 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
         ".ui-datatable:visible:has-text('Tipo Endere'), "
         "table:visible:has-text('Tipo Endere')"
     ).first
-    tabela_end.wait_for(state="visible", timeout=8000)
+    tabela_end.wait_for(state="visible", timeout=20000)
     tabela_end.scroll_into_view_if_needed()
 
     linhas_end = tabela_end.locator("tbody.ui-datatable-data tr:visible, tbody tr:visible")
-    linhas_end.first.wait_for(state="visible", timeout=6000)
+    linhas_end.first.wait_for(state="visible", timeout=15000)
 
     linha_principal = None
     for i in range(linhas_end.count()):
@@ -244,8 +461,15 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
 
     controller.log("  → Clicando no lápis Editar do endereço na tabela interna...", "info")
     _clicar_lapis_editar_linha(linha_principal, tabela_end)
-    aguardar_rede(page, 4000)
-    time.sleep(0.6)
+    aguardar_rede(page, 6000)
+    time.sleep(0.7)
+    _emitir_tela(page, controller)
+
+    # Aguarda a seção Endereços e o bloco de campos (com Referência / CEP / Alterar) estarem completamente expandidos
+    escopo = _container_enderecos(page)
+    escopo.locator("label:visible, span:visible").filter(
+        has_text=re.compile(r"^\s*(?:CEP|Endere[çc]o|Refer[êe]ncia)\s*\*?\s*:?\s*$", re.IGNORECASE)
+    ).first.wait_for(state="visible", timeout=15000)
     _emitir_tela(page, controller)
 
 
@@ -565,10 +789,18 @@ def preencher_endereco_e_salvar_duas_etapas(
     lbl_ref = escopo.locator("label:visible, span:visible").filter(
         has_text=re.compile(r"^\s*Refer[êe]ncia\s*:?\s*$", re.IGNORECASE)
     ).first
+    try:
+        lbl_ref.wait_for(state="visible", timeout=10000)
+    except Exception:
+        pass
+
     if lbl_ref.count():
         candidato = lbl_ref.locator("xpath=following::button[contains(normalize-space(.), 'Alterar')][1]").first
-        if candidato.count() and candidato.is_visible(timeout=2000):
+        try:
+            candidato.wait_for(state="visible", timeout=8000)
             btn_alterar_end = candidato
+        except Exception:
+            pass
 
     if btn_alterar_end is None:
         botoes_end = escopo.locator("button:visible").filter(
@@ -581,8 +813,9 @@ def preencher_endereco_e_salvar_duas_etapas(
         raise RuntimeError("Botão 'Alterar' da seção Endereços (abaixo de Referência) não encontrado.")
 
     btn_alterar_end.scroll_into_view_if_needed()
-    btn_alterar_end.click()
-    aguardar_rede(page, 5000)
+    btn_alterar_end.wait_for(state="visible", timeout=8000)
+    btn_alterar_end.click(timeout=10000)
+    aguardar_rede(page, 8000)
     time.sleep(0.8)
     _emitir_tela(page, controller)
 
@@ -624,8 +857,9 @@ def preencher_endereco_e_salvar_duas_etapas(
         raise RuntimeError("Botão 'Alterar' do topo direito (ao lado de Excluir) não encontrado.")
 
     btn_alterar_topo.scroll_into_view_if_needed()
-    btn_alterar_topo.click()
-    aguardar_rede(page, 6000)
+    btn_alterar_topo.wait_for(state="visible", timeout=8000)
+    btn_alterar_topo.click(timeout=10000)
+    aguardar_rede(page, 10000)
     time.sleep(1.0)
     _emitir_tela(page, controller)
 
@@ -661,12 +895,14 @@ def executar_atualizacao_enderecos_erp(
     participantes: list[ParticipantePDF],
     controller: ExecutionController,
     headless: bool = True,
+    apenas_erros: bool = False,
 ) -> pd.DataFrame:
     controller.start()
+    status_alvo = "Erro ERP" if apenas_erros else "Divergente (Atualizar)"
     fila = [
         p
         for p in participantes
-        if p.selecionado and p.endereco_receita is not None and p.status == "Divergente (Atualizar)"
+        if p.selecionado and p.endereco_receita is not None and p.status == status_alvo
     ]
     resultados = []
     total = len(fila)
@@ -674,7 +910,12 @@ def executar_atualizacao_enderecos_erp(
     cancelado = False
 
     if total == 0:
-        controller.log("⚠ Nenhum participante divergente selecionado para atualizar no ERP.", "warning")
+        msg_vazio = (
+            "⚠ Nenhum participante com erro selecionado para reprocessar."
+            if apenas_erros
+            else "⚠ Nenhum participante divergente selecionado para atualizar no ERP."
+        )
+        controller.log(msg_vazio, "warning")
         controller.finish(cancelled=False)
         return pd.DataFrame(resultados)
 
@@ -686,7 +927,7 @@ def executar_atualizacao_enderecos_erp(
             controller.progress(0.02, "Realizando login oculto no ERP InfoVia...")
             login(page, usuario, senha, controller)
 
-            # Início da fila: navega diretamente para a tela de consulta de participantes
+            # Início da fila: navega pelo menu lateral esquerdo até Consulta de Participantes
             retornar_para_consulta_participantes(page, controller)
             na_tela_consulta = True
 
@@ -710,6 +951,7 @@ def executar_atualizacao_enderecos_erp(
                     else:
                         part.status = "Atualizado no ERP"
                         detalhe_msg = "Endereço atualizado no ERP InfoVia (Etapas 1 e 2 concluídas)"
+                    part.detalhes = detalhe_msg
 
                     res = {
                         "Código": part.codigo,
@@ -742,6 +984,7 @@ def executar_atualizacao_enderecos_erp(
                     motivo = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
                     controller.log(f"  ❌ Erro no participante {part.codigo}: {motivo}", "error")
                     part.status = "Erro ERP"
+                    part.detalhes = motivo
                     res = {
                         "Código": part.codigo,
                         "Nome": part.nome,
