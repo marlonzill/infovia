@@ -1,0 +1,6 @@
+{
+  "name": "InfoVia Contratos Desktop",
+  "description": "Aplicativo desktop Windows para automação em lote de cadastro e alteração de contratos no ERP InfoVia.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
