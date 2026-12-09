@@ -107,6 +107,9 @@ def _ja_esta_na_tela_consulta(page) -> bool:
 
 def _localizar_link_menu_lateral(page, padrao: re.Pattern):
     links = page.locator(
+        ".layout-tabmenu-contents a:visible, .layout-tabmenu-contents span:visible, "
+        ".layout-tabmenu-content a:visible, .layout-tabmenu-content span:visible, "
+        ".layout-sidebar a:visible, .layout-sidebar span:visible, "
         ".layout-menu a:visible, .layout-menu span:visible, "
         ".layout-menu-wrapper a:visible, .layout-menu-wrapper span:visible, "
         ".ui-menu a:visible, aside a:visible, nav a:visible"
@@ -150,6 +153,9 @@ def _localizar_consultar_de_participante(page, link_part):
 
         if b_part:
             todos_cons = page.locator(
+                ".layout-tabmenu-contents a:visible, .layout-tabmenu-contents span:visible, "
+                ".layout-tabmenu-content a:visible, .layout-tabmenu-content span:visible, "
+                ".layout-sidebar a:visible, .layout-sidebar span:visible, "
                 ".layout-menu a:visible, .layout-menu span:visible, "
                 ".layout-menu-wrapper a:visible, .layout-menu-wrapper span:visible, "
                 "aside a:visible, nav a:visible"
@@ -174,44 +180,95 @@ def _localizar_consultar_de_participante(page, link_part):
     return None
 
 
-def _expandir_cadastros_barcelona(page, controller: ExecutionController) -> bool:
-    """
-    No layout PrimeFaces Barcelona, clica diretamente no 2º item do menu lateral
-    (ul.layout-menu > li:nth-child(2) > a) usando force=True / dispatch_event('click')
-    e aguarda 1 segundo para a gaveta do menu expandir.
-    """
+def _clicar_elemento_icone_lateral(page, item, controller: ExecutionController, descricao: str) -> bool:
     padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
-    seletores_segundo_item = [
-        "ul.layout-menu > li:nth-child(2) > a",
-        ".layout-menu-wrapper ul > li:nth-child(2) > a",
-        ".layout-menu > li:nth-child(2) > a",
-        "aside ul > li:nth-child(2) > a",
-    ]
+    controller.log(f"  → Menu recolhido: clicando no 2º ícone (Cadastros) via {descricao}...", "info")
 
-    for sel in seletores_segundo_item:
-        item = page.locator(sel).first
-        if not item.count():
-            continue
+    try:
+        box = item.bounding_box()
+    except Exception:
+        box = None
 
-        controller.log(f"  → Menu recolhido: clicando no 2º item (Cadastros) via '{sel}'...", "info")
+    if box:
+        cx = box["x"] + box["width"] / 2
+        cy = box["y"] + box["height"] / 2
         try:
-            item.click(force=True, timeout=5000)
+            page.mouse.move(cx, cy)
+            time.sleep(0.15)
+            page.mouse.click(cx, cy)
         except Exception:
             pass
         time.sleep(1.0)
         _emitir_tela(page, controller)
-
         if _localizar_link_menu_lateral(page, padrao_part) is not None:
             return True
 
-        try:
-            item.dispatch_event("click")
-        except Exception:
-            pass
-        time.sleep(1.0)
-        _emitir_tela(page, controller)
+    try:
+        item.click(force=True, timeout=5000)
+    except Exception:
+        pass
+    time.sleep(1.0)
+    _emitir_tela(page, controller)
+    if _localizar_link_menu_lateral(page, padrao_part) is not None:
+        return True
 
-        if _localizar_link_menu_lateral(page, padrao_part) is not None:
+    try:
+        item.dispatch_event("click")
+    except Exception:
+        pass
+    time.sleep(1.0)
+    _emitir_tela(page, controller)
+    return _localizar_link_menu_lateral(page, padrao_part) is not None
+
+
+def _expandir_cadastros_barcelona(page, controller: ExecutionController) -> bool:
+    """
+    No layout PrimeFaces Barcelona do InfoVia, a barra fina de ícones à esquerda é
+    ul.layout-tabmenu-nav (1º = Início/casinha, 2º = Cadastros).
+    Clica no 2º ícone e aguarda 1 segundo para a gaveta lateral ('Cadastros') expandir.
+    """
+    seletores_segundo_icone = [
+        "ul.layout-tabmenu-nav > li:nth-child(2) > a",
+        ".layout-tabmenu-nav li:nth-child(2) > a",
+        ".layout-tabmenu a:has(.layout-tabmenu-tooltip-text:text-matches('Cadastros', 'i'))",
+        ".layout-tabmenu-nav a[title*='Cadastro' i]",
+    ]
+
+    for sel in seletores_segundo_icone:
+        item = page.locator(sel).first
+        try:
+            if item.count() and item.is_visible():
+                if _clicar_elemento_icone_lateral(page, item, controller, f"seletor '{sel}'"):
+                    return True
+        except Exception:
+            continue
+
+    # Fallback geométrico imune a classes CSS: 2º ícone visível na faixa fina esquerda (abaixo do logo azul)
+    candidatos = page.locator("a:visible, button:visible")
+    icones_barra = []
+    for i in range(candidatos.count()):
+        el = candidatos.nth(i)
+        try:
+            cls = (el.get_attribute("class") or "").lower()
+            if "logo" in cls:
+                continue
+            box = el.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        if box["x"] < 65 and box["y"] >= 45 and 14 <= box["width"] <= 70 and 14 <= box["height"] <= 60:
+            icones_barra.append((round(box["y"]), round(box["x"]), i))
+
+    icones_barra.sort()
+    unicos = []
+    for y, x, idx in icones_barra:
+        if not unicos or abs(y - unicos[-1][0]) > 12:
+            unicos.append((y, x, idx))
+
+    if len(unicos) >= 2:
+        item = candidatos.nth(unicos[1][2])
+        if _clicar_elemento_icone_lateral(page, item, controller, "barra lateral esquerda (2º ícone)"):
             return True
 
     return False
@@ -219,9 +276,34 @@ def _expandir_cadastros_barcelona(page, controller: ExecutionController) -> bool
 
 def _plano_b_busca_global(page, controller: ExecutionController):
     """
-    Plano B: utiliza a barra de busca global no topo (input[placeholder*='Busque']),
+    Plano B: se estiver na tela inicial, tenta clicar no card 'Consulta Participante';
+    senão, utiliza a barra de busca global no topo (input[placeholder*='Busque']),
     digita 'Consulta Participante' e clica no resultado correspondente.
     """
+    padrao_res = re.compile(r"Consulta\s+Participante", re.IGNORECASE)
+
+    # Verifica primeiro se há um card 'Consulta Participante' visível no painel central (ex: tela inicial)
+    cards = page.locator("a:visible, button:visible, div:visible, span:visible").filter(has_text=padrao_res)
+    for i in range(min(cards.count(), 8)):
+        c = cards.nth(i)
+        try:
+            box = c.bounding_box()
+        except Exception:
+            continue
+        if box and box["x"] > 80 and box["y"] > 60 and box["width"] >= 80:
+            controller.log("  → Plano B: clicando no card 'Consulta Participante' na tela...", "info")
+            c.scroll_into_view_if_needed()
+            try:
+                c.click(force=True, timeout=6000)
+            except Exception:
+                c.dispatch_event("click")
+            aguardar_rede(page, 10000)
+            time.sleep(0.6)
+            _emitir_tela(page, controller)
+            if _tentar_localizar_input_cnpj_imediato(page) is not None:
+                return
+            break
+
     controller.log("  → Plano B: pesquisando 'Consulta Participante' na busca global do topo...", "info")
     campo_busca = page.locator(
         "input[placeholder*='Busque' i]:visible, "
@@ -239,7 +321,6 @@ def _plano_b_busca_global(page, controller: ExecutionController):
     time.sleep(0.8)
     _emitir_tela(page, controller)
 
-    padrao_res = re.compile(r"Consulta\s+Participante", re.IGNORECASE)
     resultado = page.locator(
         ".ui-autocomplete-panel:visible .ui-autocomplete-item, "
         "ul.ui-autocomplete-items:visible li, "
