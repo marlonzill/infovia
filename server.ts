@@ -490,6 +490,7 @@ async function startServer() {
           municipio: String(d.municipio || "").trim(),
           uf: String(d.uf || "").toUpperCase().trim(),
           cep: formatarCep(d.cep || ""),
+          codigoIbge: String(d.codigo_municipio_ibge || "").trim(),
           bruto: `${logFull}, ${d.numero || ""}, ${d.bairro || ""}, ${d.municipio || ""} - ${d.uf || ""} - ${formatarCep(d.cep || "")}`,
         });
         return;
@@ -511,6 +512,7 @@ async function startServer() {
             municipio: String(d.municipio || "").trim(),
             uf: String(d.uf || "").toUpperCase().trim(),
             cep: formatarCep(d.cep || ""),
+            codigoIbge: String(d.codigo_municipio_ibge || d.ibge || "").trim(),
             bruto: `${d.logradouro || ""}, ${d.numero || ""}, ${d.bairro || ""}, ${d.municipio || ""} - ${d.uf || ""} - ${formatarCep(d.cep || "")}`,
           });
           return;

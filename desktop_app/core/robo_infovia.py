@@ -31,8 +31,10 @@ from core.participante_robot import (
     executar_atualizacao_enderecos_erp,
     formatar_cnpj_pontuado,
     ir_para_consulta_participantes,
+    normalizar_maiusculo,
     pesquisar_por_cnpj_e_abrir_codigo,
     preencher_endereco_e_salvar_duas_etapas,
+    retornar_para_consulta_participantes,
 )
 from core.pdf_participantes import ParticipantePDF, extrair_participantes_pdf
 from core.receita_api import comparar_enderecos, consultar_cnpj_receita, consultar_lote_receita
@@ -62,6 +64,7 @@ __all__ = [
     "ir_para_lista_contratos",
     "limpar_codigo",
     "login",
+    "normalizar_maiusculo",
     "normalizar_texto",
     "obter_coluna",
     "obter_coluna_flex",
@@ -69,5 +72,6 @@ __all__ = [
     "pesquisar_por_cnpj_e_abrir_codigo",
     "preencher_contrato",
     "preencher_endereco_e_salvar_duas_etapas",
+    "retornar_para_consulta_participantes",
     "tem_valor",
 ]

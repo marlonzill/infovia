@@ -30,6 +30,7 @@ class EnderecoInfo:
     municipio: str = ""
     uf: str = ""
     cep: str = ""
+    codigo_ibge: str = ""
     bruto: str = ""
 
 

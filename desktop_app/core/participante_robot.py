@@ -1,6 +1,7 @@
 import difflib
 import re
 import time
+import unicodedata
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
@@ -22,68 +23,189 @@ def formatar_cnpj_pontuado(cnpj: str) -> str:
     return str(cnpj or "").strip()
 
 
+def normalizar_maiusculo(texto: str) -> str:
+    """Remove acentos e converte para maiúsculo para comparação segura com ERP."""
+    bruto = str(texto or "").strip()
+    sem_acento = "".join(
+        c for c in unicodedata.normalize("NFKD", bruto) if not unicodedata.combining(c)
+    )
+    return re.sub(r"\s+", " ", sem_acento).upper().strip()
+
+
 def _emitir_tela(page, controller: ExecutionController):
     controller.emit_frame(page)
 
 
-def ir_para_consulta_participantes(page, controller: ExecutionController):
+def _clicar_segundo_icone_cadastros(page, controller: ExecutionController) -> bool:
     """
-    Etapa 1: Navega pelo menu lateral esquerdo (Cadastros -> Participante -> Consultar)
-    ou clica no card 'Consulta Participante' da tela inicial.
+    Quando o menu lateral esquerdo está recolhido, clica no segundo ícone da barra fina
+    (Cadastros, logo abaixo do ícone da casinha).
+    """
+    # 1. Tenta por título/atributo explícito se existir
+    por_titulo = page.locator(
+        ".layout-menu a[title*='Cadastro' i]:visible, "
+        "aside a[title*='Cadastro' i]:visible, "
+        "nav a[title*='Cadastro' i]:visible"
+    ).first
+    if por_titulo.count():
+        por_titulo.click(timeout=4000)
+        return True
+
+    # 2. Localiza os ícones principais na barra lateral esquerda ordenados por Y (índice 0 = casinha, índice 1 = Cadastros)
+    candidatos = page.locator(
+        ".layout-menu > li > a:visible, "
+        ".layout-menu ul > li > a:visible, "
+        ".sidebar a:visible, "
+        "aside a:visible, "
+        "nav.layout-menu a:visible"
+    )
+    itens_barra = []
+    for i in range(candidatos.count()):
+        el = candidatos.nth(i)
+        try:
+            box = el.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        # Barra lateral esquerda: x próximo da borda esquerda e abaixo do header superior
+        if box["x"] < 140 and box["y"] >= 45 and box["height"] >= 18:
+            itens_barra.append((round(box["y"]), round(box["x"]), i))
+
+    # Remove duplicados na mesma altura aproximada mantendo o primeiro de cada linha
+    itens_barra.sort()
+    unicos = []
+    for y, x, idx in itens_barra:
+        if not unicos or abs(y - unicos[-1][0]) > 14:
+            unicos.append((y, x, idx))
+
+    if len(unicos) >= 2:
+        controller.log("  → Menu lateral recolhido: clicando no ícone 'Cadastros' (2º ícone)...", "info")
+        candidatos.nth(unicos[1][2]).click(timeout=4000)
+        return True
+
+    return False
+
+
+def _localizar_link_menu_lateral(page, padrao: re.Pattern):
+    links = page.locator(
+        ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
+    ).filter(has_text=padrao)
+    melhor = None
+    melhor_x = 999999
+    for i in range(links.count()):
+        el = links.nth(i)
+        try:
+            box = el.bounding_box()
+        except Exception:
+            continue
+        if not box:
+            continue
+        # Prioriza links dentro do menu lateral esquerdo (x < 340)
+        if box["x"] < 340 and box["x"] < melhor_x:
+            melhor_x = box["x"]
+            melhor = el
+    return melhor
+
+
+def retornar_para_consulta_participantes(page, controller: ExecutionController):
+    """
+    Garante o retorno para a tela de consulta de Participantes pelo menu lateral esquerdo:
+      1. Verifica se 'Participante' está visível no menu lateral; se não estiver (menu recolhido),
+         clica no segundo ícone da barra lateral esquerda (Cadastros, abaixo da casinha).
+      2. Clica em 'Participante' para expandir o submenu (caso ainda não esteja aberto).
+      3. Clica em 'Consultar' para abrir a tela de filtros de Participantes.
     """
     controller.checkpoint()
-    controller.log("→ Navegando até Consulta de Participantes...", "info")
-    _emitir_tela(page, controller)
+    controller.log("→ Retornando para Consulta de Participantes pelo menu lateral...", "info")
 
-    # Verifica se já está na tela de Participantes com filtro CNPJ
     try:
-        if page.locator("label:visible").filter(has_text=re.compile(r"^\s*CNPJ\s*$", re.IGNORECASE)).count():
-            if page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first.is_visible(timeout=600):
-                _emitir_tela(page, controller)
-                return
+        page.keyboard.press("Escape")
     except Exception:
         pass
+    time.sleep(0.2)
+    _emitir_tela(page, controller)
 
-    # Tentativa 1: Card "Consulta Participante" na tela inicial
-    try:
+    padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
+    padrao_cons = re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)
+
+    # 1. Verifica se o texto "Participante" já está visível no menu lateral
+    link_part = _localizar_link_menu_lateral(page, padrao_part)
+    if link_part is None:
+        clicou_icone = _clicar_segundo_icone_cadastros(page, controller)
+        if clicou_icone:
+            aguardar_rede(page, 2500)
+            time.sleep(0.45)
+            _emitir_tela(page, controller)
+            link_part = _localizar_link_menu_lateral(page, padrao_part)
+
+    # Fallback se o texto Cadastros já estiver visível mas Participante fechado
+    if link_part is None:
+        link_cad = _localizar_link_menu_lateral(page, re.compile(r"^\s*Cadastros?\s*$", re.IGNORECASE))
+        if link_cad is not None:
+            link_cad.click(timeout=4000)
+            aguardar_rede(page, 2500)
+            time.sleep(0.4)
+            _emitir_tela(page, controller)
+            link_part = _localizar_link_menu_lateral(page, padrao_part)
+
+    # Fallback tela inicial: card "Consulta Participante"
+    if link_part is None:
         card = page.locator("a:visible, button:visible, div:visible, span:visible").filter(
             has_text=re.compile(r"^\s*Consulta\s+Participante\s*$", re.IGNORECASE)
         ).first
-        if card.count() and card.is_visible(timeout=1200):
+        if card.count() and card.is_visible(timeout=1000):
             controller.log("  → Clicando no card 'Consulta Participante'...", "info")
             card.click(timeout=5000)
             aguardar_rede(page, 6000)
             time.sleep(0.5)
             _emitir_tela(page, controller)
-            if page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first.is_visible(timeout=3000):
-                return
-    except Exception:
-        pass
+            page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first.wait_for(
+                state="visible", timeout=8000
+            )
+            return
+        raise RuntimeError("Item 'Participante' não encontrado no menu lateral esquerdo.")
 
-    # Tentativa 2: Menu lateral esquerdo -> Cadastros -> Participante -> Consultar
-    controller.log("  → Navegando pelo menu: Cadastros → Participante → Consultar...", "info")
-    passos_menu = [
-        re.compile(r"^\s*Cadastros?\s*$", re.IGNORECASE),
-        re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE),
-        re.compile(r"^\s*Consultar\s*$", re.IGNORECASE),
-    ]
+    # 2. Clica em Participante para expandir o submenu (caso Consultar ainda não esteja aberto logo abaixo)
+    link_cons = _localizar_link_menu_lateral(page, padrao_cons)
+    submenu_aberto = False
+    if link_cons is not None:
+        try:
+            b_part = link_part.bounding_box()
+            b_cons = link_cons.bounding_box()
+            if b_part and b_cons and 0 < (b_cons["y"] - b_part["y"]) < 140:
+                submenu_aberto = True
+        except Exception:
+            pass
 
-    for padrao in passos_menu:
-        controller.checkpoint()
-        item = page.locator(
-            ".layout-menu a:visible, .ui-menu a:visible, aside a:visible, nav a:visible, a:visible"
-        ).filter(has_text=padrao).first
-        item.wait_for(state="visible", timeout=8000)
-        item.scroll_into_view_if_needed()
-        item.click(timeout=5000)
-        aguardar_rede(page, 4000)
-        time.sleep(0.4)
+    if not submenu_aberto:
+        controller.log("  → Expandindo submenu 'Participante'...", "info")
+        link_part.scroll_into_view_if_needed()
+        link_part.click(timeout=5000)
+        aguardar_rede(page, 2500)
+        time.sleep(0.45)
         _emitir_tela(page, controller)
+        link_cons = _localizar_link_menu_lateral(page, padrao_cons)
+
+    if link_cons is None:
+        raise RuntimeError("Submenu 'Consultar' não apareceu abaixo de 'Participante'.")
+
+    # 3. Clica em Consultar para abrir a tela de filtros de Participantes
+    controller.log("  → Abrindo 'Consultar'...", "info")
+    link_cons.scroll_into_view_if_needed()
+    link_cons.click(timeout=5000)
+    aguardar_rede(page, 6000)
+    time.sleep(0.5)
+    _emitir_tela(page, controller)
 
     page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first.wait_for(
         state="visible", timeout=10000
     )
     _emitir_tela(page, controller)
+
+
+def ir_para_consulta_participantes(page, controller: ExecutionController):
+    retornar_para_consulta_participantes(page, controller)
 
 
 def _localizar_input_cnpj_filtro(page):
@@ -106,7 +228,6 @@ def _localizar_input_cnpj_filtro(page):
 
 def _clicar_lapis_editar_linha(linha, tabela_container=None):
     """Localiza e clica no ícone de lápis azul da coluna Editar dentro de uma linha."""
-    # 1. Tenta identificar o índice exato da coluna 'Editar' no cabeçalho da tabela
     if tabela_container is not None:
         try:
             ths = tabela_container.locator("thead th:visible")
@@ -121,7 +242,6 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
         except Exception:
             pass
 
-    # 2. Tenta por seletor de ícone lápis / título Editar na linha
     seletores_lapis = (
         "a[title*='Editar' i]:visible, button[title*='Editar' i]:visible, "
         "a:visible:has(.pi-pencil), button:visible:has(.pi-pencil), "
@@ -137,7 +257,6 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
         btn_lapis.click(timeout=4000)
         return
 
-    # 3. Fallback: último botão/link de ação não-excluir da linha
     botoes = linha.locator("td a:visible, td button:visible")
     total = botoes.count()
     for i in range(total):
@@ -152,10 +271,6 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
 
 
 def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, controller: ExecutionController):
-    """
-    Etapa 2: Preenche CNPJ com pontuação nos filtros, clica no botão azul Consultar,
-    localiza na tabela a linha com primeira coluna (Código) exata e clica no lápis azul Editar.
-    """
     controller.checkpoint()
     cnpj_fmt = formatar_cnpj_pontuado(participante.documento_limpo or participante.documento)
     cod_alvo = limpar_codigo(participante.codigo)
@@ -213,10 +328,6 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
 
 
 def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController):
-    """
-    Etapa 3: Expande o acordeão/aba 'Endereços' e clica no ícone de lápis azul
-    na linha da tabela interna de endereços (Tipo Endereço: Principal).
-    """
     controller.checkpoint()
     controller.log("  → Expandindo seção 'Endereços'...", "info")
 
@@ -239,7 +350,6 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
 
     _emitir_tela(page, controller)
 
-    # Localiza tabela interna de endereços (onde aparece 'Tipo Endereço' / 'Principal')
     tabela_end = page.locator(
         ".ui-accordion-content:visible .ui-datatable:visible, "
         ".ui-tabs-panel:visible .ui-datatable:visible, "
@@ -272,7 +382,10 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
 
 
 def _container_enderecos(page):
-    painel = page.locator(".ui-accordion-content:visible:has-text('Referência'), .ui-tabs-panel:visible:has-text('Referência')").first
+    painel = page.locator(
+        ".ui-accordion-content:visible:has-text('Referência'), "
+        ".ui-tabs-panel:visible:has-text('Referência')"
+    ).first
     if painel.count():
         return painel
     return page
@@ -312,29 +425,66 @@ def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 
     return campo
 
 
-def _preencher_cidade_autocomplete(page, escopo, municipio: str, uf: str, controller: ExecutionController):
+def _termos_busca_cidade(municipio: str, codigo_ibge: str = "") -> list[str]:
+    """
+    Monta termos de busca para o autocomplete de Cidade* no InfoVia:
+      1. Código IBGE (ex: '4301701'), se disponível
+      2. Maior palavra sem acento do município (ex: 'COTEGIPE')
+      3. Primeiras 4 letras sem acento (ex: 'BARA')
+    """
+    termos = []
+    ibge = re.sub(r"\D", "", str(codigo_ibge or ""))
+    if len(ibge) >= 6:
+        termos.append(ibge)
+
+    mun_upper = normalizar_maiusculo(municipio)
+    stopwords = {"DE", "DA", "DO", "DOS", "DAS", "E"}
+    palavras = [p for p in re.split(r"\s+", mun_upper) if len(p) >= 4 and p not in stopwords]
+    if palavras:
+        maior = max(palavras, key=len)
+        if maior not in termos:
+            termos.append(maior)
+
+    if len(mun_upper) >= 4:
+        pref4 = mun_upper[:4]
+        if pref4 not in termos:
+            termos.append(pref4)
+    elif mun_upper and mun_upper not in termos:
+        termos.append(mun_upper)
+
+    return termos
+
+
+def _preencher_cidade_autocomplete(
+    page,
+    escopo,
+    municipio: str,
+    uf: str,
+    codigo_ibge: str,
+    controller: ExecutionController,
+):
     """
     Preenche o campo Cidade* que usa PrimeFaces Autocomplete com código IBGE
-    (ex: 'Erechim - RS - 4307005').
+    (ex: 'Barão de Cotegipe - RS - 4301701'), normalizando acentos e maiúsculas
+    para comparar contra os dados da Receita Federal.
     """
     campo = _campo_por_rotulo_no_escopo(escopo, ["Cidade", "Município", "Municipio"])
     if campo is None:
         raise RuntimeError("Campo 'Cidade*' não encontrado na seção Endereços.")
 
-    mun_norm = normalizar_texto(municipio)
-    uf_norm = normalizar_texto(uf)
+    mun_norm = normalizar_maiusculo(municipio)
+    uf_norm = normalizar_maiusculo(uf)
+    ibge_limpo = re.sub(r"\D", "", str(codigo_ibge or ""))
+    alvo_completo = f"{mun_norm} - {uf_norm}" if uf_norm else mun_norm
+
     painel = page.locator(
         ".ui-autocomplete-panel:visible .ui-autocomplete-item, "
         "ul.ui-autocomplete-items:visible li"
     )
 
-    # Tenta primeiro "Município - UF", depois apenas "Município"
-    termos = [f"{municipio.strip()} - {uf.strip().upper()}"] if uf else []
-    termos.append(municipio.strip())
-
-    for termo in termos:
+    for termo in _termos_busca_cidade(municipio, codigo_ibge):
         controller.checkpoint()
-        controller.log(f"  → Selecionando Cidade* (autocomplete): {termo}", "info")
+        controller.log(f"  → Buscando Cidade* no autocomplete: '{termo}'", "info")
         campo.scroll_into_view_if_needed()
         campo.click()
         campo.press("Control+A")
@@ -352,45 +502,50 @@ def _preencher_cidade_autocomplete(page, escopo, municipio: str, uf: str, contro
             continue
 
         textos = painel.all_inner_texts()
-        melhor_i = None
+        escolhido = None
         melhor_score = -1.0
 
         for i, txt in enumerate(textos):
-            t_norm = normalizar_texto(txt)
-            # Prioriza correspondência exata de município + UF (ex: "erechim - rs - 4307005")
-            tem_mun = mun_norm in t_norm
-            tem_uf = bool(uf_norm and re.search(rf"-\s*{re.escape(uf_norm)}\s*(?:-|$)", t_norm))
-            if tem_mun and tem_uf:
-                melhor_i = i
+            t_norm = normalizar_maiusculo(txt)
+
+            # 1. Correspondência exata pelo código IBGE
+            if ibge_limpo and re.search(rf"(?<!\d){re.escape(ibge_limpo)}(?!\d)", t_norm):
+                escolhido = i
                 break
-            score = difflib.SequenceMatcher(None, f"{mun_norm} - {uf_norm}", t_norm).ratio()
-            if tem_mun:
-                score += 0.35
+
+            # 2. Correspondência exata de 'MUNICIPIO - UF' normalizado (sem acento, maiúsculo)
+            tem_mun_uf = bool(
+                alvo_completo
+                and re.search(rf"(?<![A-Z0-9]){re.escape(alvo_completo)}(?![A-Z0-9])", t_norm)
+            )
+            if tem_mun_uf:
+                escolhido = i
+                break
+
+            # 3. Similaridade ponderada entre 'MUNICIPIO - UF' e parte inicial da opção
+            parte_cidade_uf = " - ".join(t_norm.split(" - ")[:2]) if " - " in t_norm else t_norm
+            score = difflib.SequenceMatcher(None, alvo_completo, parte_cidade_uf).ratio()
+            if uf_norm and re.search(rf"-\s*{re.escape(uf_norm)}\s*(?:-|$)", t_norm):
+                score += 0.15
             if score > melhor_score:
                 melhor_score = score
-                melhor_i = i
+                escolhido = i
 
-        if melhor_i is not None:
-            escolhida = textos[melhor_i].strip()
-            controller.log(f"    Cidade selecionada: {escolhida}", "info")
-            painel.nth(melhor_i).click()
+        if escolhido is not None and (melhor_score >= 0.68 or ibge_limpo or alvo_completo in normalizar_maiusculo(textos[escolhido])):
+            selecionada = textos[escolhido].strip()
+            controller.log(f"    Cidade selecionada: {selecionada}", "info")
+            painel.nth(escolhido).click()
             aguardar_rede(page, 2500)
             time.sleep(0.4)
             _emitir_tela(page, controller)
             return
 
-    raise RuntimeError(f"Cidade '{municipio} - {uf}' não encontrada no autocomplete do ERP.")
+    raise RuntimeError(f"Cidade '{municipio} - {uf}' (IBGE {ibge_limpo or 'N/A'}) não encontrada no autocomplete.")
 
 
 def preencher_endereco_e_salvar_duas_etapas(
     page, participante: ParticipantePDF, controller: ExecutionController
 ):
-    """
-    Etapa 4: Preenche CEP primeiro (cuidando da busca automática), depois Endereço*, Número*,
-    Complemento, Bairro* e Cidade* (autocomplete IBGE), e salva em 2 etapas:
-      - Etapa 1: Botão azul 'Alterar' abaixo de 'Referência' (seção Endereços)
-      - Etapa 2: Botão azul 'Alterar' no topo direito (ao lado de 'Excluir')
-    """
     controller.checkpoint()
     rec = participante.endereco_receita
     if rec is None:
@@ -398,7 +553,7 @@ def preencher_endereco_e_salvar_duas_etapas(
 
     escopo = _container_enderecos(page)
 
-    # 1. Preenche CEP* primeiro para evitar que a busca de CEP sobrescreva os campos abaixo
+    # 1. CEP* primeiro para evitar sobrescrita pela busca automática do ERP
     cep_fmt = formatar_cep(rec.cep)
     if cep_fmt:
         controller.log(f"  → Preenchendo CEP*: {cep_fmt}", "info")
@@ -407,7 +562,7 @@ def preencher_endereco_e_salvar_duas_etapas(
         time.sleep(0.8)
         _emitir_tela(page, controller)
 
-    # 2. Garante todos os campos de endereço conforme a Receita Federal (depois do CEP!)
+    # 2. Demais campos conforme Receita Federal
     if tem_valor(rec.logradouro):
         controller.log(f"  → Preenchendo Endereço*: {rec.logradouro}", "info")
         _preencher_texto_campo(escopo, ["Endereço", "Endereco", "Logradouro"], rec.logradouro)
@@ -425,11 +580,18 @@ def preencher_endereco_e_salvar_duas_etapas(
         _preencher_texto_campo(escopo, ["Bairro"], rec.bairro)
 
     if tem_valor(rec.municipio):
-        _preencher_cidade_autocomplete(page, escopo, rec.municipio, rec.uf, controller)
+        _preencher_cidade_autocomplete(
+            page,
+            escopo,
+            rec.municipio,
+            rec.uf,
+            getattr(rec, "codigo_ibge", ""),
+            controller,
+        )
 
     _emitir_tela(page, controller)
 
-    # 3. Salvar Etapa 1: Botão azul 'Alterar' localizado logo abaixo do campo 'Referência'
+    # 3. Salvar Etapa 1: Botão azul 'Alterar' abaixo do campo 'Referência'
     controller.checkpoint()
     controller.log("  → Salvando Etapa 1 (Alterar Endereço abaixo de Referência)...", "info")
     btn_alterar_end = None
@@ -443,7 +605,6 @@ def preencher_endereco_e_salvar_duas_etapas(
             btn_alterar_end = candidato
 
     if btn_alterar_end is None:
-        # Fallback: botão Alterar dentro do container de Endereços (maior coordenada Y)
         botoes_end = escopo.locator("button:visible").filter(
             has_text=re.compile(r"^\s*Alterar\s*$", re.IGNORECASE)
         )
@@ -463,7 +624,7 @@ def preencher_endereco_e_salvar_duas_etapas(
     if erro_etapa1:
         raise RuntimeError(f"Erro ao confirmar Endereço (Etapa 1): {erro_etapa1}")
 
-    # 4. Salvar Etapa 2: Botão azul 'Alterar' no topo direito da página (ao lado do botão preto 'Excluir')
+    # 4. Salvar Etapa 2: Botão azul 'Alterar' no topo direito (ao lado de 'Excluir')
     controller.checkpoint()
     controller.log("  → Salvando Etapa 2 (Alterar Participante no topo direito)...", "info")
     page.evaluate("window.scrollTo(0, 0)")
@@ -482,7 +643,6 @@ def preencher_endereco_e_salvar_duas_etapas(
             btn_alterar_topo = irmao
 
     if btn_alterar_topo is None:
-        # Fallback: botão Alterar mais alto na página (menor Y)
         todos_alterar = page.locator("button:visible").filter(
             has_text=re.compile(r"^\s*Alterar\s*$", re.IGNORECASE)
         )
@@ -516,7 +676,7 @@ def atualizar_endereco_participante(page, participante: ParticipantePDF, control
         f"=== Atualizando Endereço: Cód. {participante.codigo} | {participante.nome} ===",
         "info",
     )
-    ir_para_consulta_participantes(page, controller)
+    retornar_para_consulta_participantes(page, controller)
     pesquisar_por_cnpj_e_abrir_codigo(page, participante, controller)
     abrir_aba_enderecos_e_editar_principal(page, controller)
     preencher_endereco_e_salvar_duas_etapas(page, participante, controller)
@@ -546,7 +706,6 @@ def executar_atualizacao_enderecos_erp(
         return pd.DataFrame(resultados)
 
     with sync_playwright() as p:
-        # Sempre oculto (headless=True) para exibir apenas no quadro Ao Vivo embutido
         browser = _iniciar_navegador(p, headless=True, log=controller.log)
         context, page = _criar_contexto_e_pagina(browser)
 
@@ -621,6 +780,19 @@ def executar_atualizacao_enderecos_erp(
                             "warning",
                         )
                         break
+
+                finally:
+                    # Garante retorno à tela de Consulta de Participantes após concluir ou falhar
+                    if not controller.is_cancelled and not page.is_closed():
+                        try:
+                            retornar_para_consulta_participantes(page, controller)
+                        except ExecutionCancelledError:
+                            raise
+                        except Exception as ret_err:
+                            controller.log(
+                                f"  ⚠ Aviso ao retornar para consulta: {ret_err}",
+                                "warning",
+                            )
 
             controller.progress(1.0, "Atualização de endereços concluída!")
 

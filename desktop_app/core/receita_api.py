@@ -53,6 +53,7 @@ def _consultar_brasilapi(cnpj: str, session: requests.Session) -> EnderecoInfo:
         municipio=str(dados.get("municipio") or "").strip(),
         uf=str(dados.get("uf") or "").upper().strip(),
         cep=formatar_cep(dados.get("cep") or ""),
+        codigo_ibge=str(dados.get("codigo_municipio_ibge") or "").strip(),
         bruto=f"{logradouro_full}, {dados.get('numero') or ''}, {dados.get('bairro') or ''}, {dados.get('municipio') or ''} - {dados.get('uf') or ''} - {formatar_cep(dados.get('cep') or '')}",
     )
 
@@ -76,6 +77,7 @@ def _consultar_receitaws(cnpj: str, session: requests.Session) -> EnderecoInfo:
         municipio=str(dados.get("municipio") or "").strip(),
         uf=str(dados.get("uf") or "").upper().strip(),
         cep=formatar_cep(dados.get("cep") or ""),
+        codigo_ibge=str(dados.get("codigo_municipio_ibge") or dados.get("ibge") or "").strip(),
         bruto=f"{dados.get('logradouro') or ''}, {dados.get('numero') or ''}, {dados.get('bairro') or ''}, {dados.get('municipio') or ''} - {dados.get('uf') or ''} - {formatar_cep(dados.get('cep') or '')}",
     )
 
