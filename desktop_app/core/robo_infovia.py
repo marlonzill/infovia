@@ -3,6 +3,7 @@ Fachada unificada da automação InfoVia (Contratos + Endereços de Participante
 Permite importar diretamente via `core.robo_infovia` ou pelos módulos específicos.
 """
 
+from config import URL_LISTA_PARTICIPANTES
 from core.excel_handler import agrupar_planilha_aba_unica, carregar_e_validar_planilha
 from core.execution_control import ExecutionCancelledError, ExecutionController
 from core.formatters import (
@@ -43,6 +44,7 @@ __all__ = [
     "ExecutionCancelledError",
     "ExecutionController",
     "ParticipantePDF",
+    "URL_LISTA_PARTICIPANTES",
     "abrir_aba_enderecos_e_editar_principal",
     "agrupar_planilha_aba_unica",
     "alterar_contrato",

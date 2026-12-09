@@ -9,7 +9,7 @@ APP_VERSION = "2.0.0"
 URL_LOGIN = "https://web.infoviasistemas.com.br/sistema/"
 URL_CONTRATO = "https://web.infoviasistemas.com.br/sistema/pages/privado/faturamento/contrato/new"
 URL_LISTA_CONTRATOS = "https://web.infoviasistemas.com.br/sistema/pages/privado/faturamento/contrato/list"
-URL_LISTA_PARTICIPANTES = "https://web.infoviasistemas.com.br/sistema/pages/privado/cadastro/participante/list"
+URL_LISTA_PARTICIPANTES = "https://web.infoviasistemas.com.br/sistema/pages/privado/cadastro/participante/participante/select"
 
 TIMEOUT_MS = 15000
 MAX_ERROS_SEGUIDOS = 5
