@@ -543,55 +543,153 @@ def _preencher_cidade_autocomplete(
     raise RuntimeError(f"Cidade '{municipio} - {uf}' (IBGE {ibge_limpo or 'N/A'}) não encontrada no autocomplete.")
 
 
+def _ler_valor_campo(escopo, rotulos: list[str]) -> str:
+    campo = _campo_por_rotulo_no_escopo(escopo, rotulos)
+    if campo is None:
+        return ""
+    try:
+        return (campo.input_value() or "").strip()
+    except Exception:
+        return ""
+
+
+def _norm_texto_campo(valor: str) -> str:
+    sem_acento = normalizar_maiusculo(valor)
+    limpo = re.sub(r"[^A-Z0-9\s]", " ", sem_acento)
+    return re.sub(r"\s+", " ", limpo).strip()
+
+
+def _norm_numero_campo(valor: str) -> str:
+    v = _norm_texto_campo(valor)
+    if v in ("S N", "SN", "SEM NUMERO", ""):
+        return "SN"
+    return v.lstrip("0") or "0"
+
+
+def _norm_cep_campo(valor: str) -> str:
+    return re.sub(r"\D", "", str(valor or ""))
+
+
+def _cidade_tela_confere(
+    cidade_tela: str,
+    municipio_rec: str,
+    uf_rec: str,
+    codigo_ibge: str = "",
+) -> bool:
+    tela_norm = normalizar_maiusculo(cidade_tela)
+    if not tela_norm:
+        return False
+
+    uf_norm = normalizar_maiusculo(uf_rec)
+    ibge_limpo = re.sub(r"\D", "", str(codigo_ibge or ""))
+    if ibge_limpo and len(ibge_limpo) >= 6:
+        if re.search(rf"(?<!\d){re.escape(ibge_limpo)}(?!\d)", tela_norm):
+            if not uf_norm or re.search(rf"(?:^|\s|-)({re.escape(uf_norm)})(?:\s|-|$)", tela_norm):
+                return True
+
+    partes = [p.strip() for p in tela_norm.split(" - ") if p.strip()]
+    mun_tela = partes[0] if partes else tela_norm
+    uf_tela = partes[1] if len(partes) >= 2 and len(partes[1]) == 2 else ""
+
+    if _norm_texto_campo(mun_tela) == _norm_texto_campo(municipio_rec):
+        if not uf_norm or not uf_tela or uf_tela == uf_norm:
+            return True
+
+    return False
+
+
 def preencher_endereco_e_salvar_duas_etapas(
     page, participante: ParticipantePDF, controller: ExecutionController
-):
+) -> str:
     controller.checkpoint()
     rec = participante.endereco_receita
     if rec is None:
         raise ValueError("Participante sem endereço consultado da Receita.")
 
     escopo = _container_enderecos(page)
+    houve_alteracao = False
 
-    # 1. CEP* primeiro para evitar sobrescrita pela busca automática do ERP
+    # 1. Lê o estado atual de todos os campos na tela
+    cep_tela = _ler_valor_campo(escopo, ["CEP"])
     cep_fmt = formatar_cep(rec.cep)
-    if cep_fmt:
-        controller.log(f"  → Preenchendo CEP*: {cep_fmt}", "info")
+
+    # 2. Altera CEP* primeiro apenas se divergir ou estiver vazio
+    if tem_valor(cep_fmt) and _norm_cep_campo(cep_tela) != _norm_cep_campo(cep_fmt):
+        controller.log(f"  → Alterando CEP*: '{cep_tela or 'vazio'}' → '{cep_fmt}'", "info")
         _preencher_texto_campo(escopo, ["CEP"], cep_fmt, delay=30, tab_apos=True)
         aguardar_rede(page, 4000)
         time.sleep(0.8)
         _emitir_tela(page, controller)
+        houve_alteracao = True
+    else:
+        controller.log(f"  ✓ CEP* já confere na tela ({cep_tela or 'vazio'}) — mantido.", "info")
 
-    # 2. Demais campos conforme Receita Federal
-    if tem_valor(rec.logradouro):
-        controller.log(f"  → Preenchendo Endereço*: {rec.logradouro}", "info")
+    # 3. Re-lê os demais campos após eventual busca automática do CEP
+    end_tela = _ler_valor_campo(escopo, ["Endereço", "Endereco", "Logradouro"])
+    num_tela = _ler_valor_campo(escopo, ["Número", "Numero", "N°", "Nº"])
+    campo_comp_existe = _campo_por_rotulo_no_escopo(escopo, ["Complemento"]) is not None
+    comp_tela = _ler_valor_campo(escopo, ["Complemento"]) if campo_comp_existe else ""
+    bairro_tela = _ler_valor_campo(escopo, ["Bairro"])
+    cid_tela = _ler_valor_campo(escopo, ["Cidade", "Município", "Municipio"])
+
+    if tem_valor(rec.logradouro) and _norm_texto_campo(end_tela) != _norm_texto_campo(rec.logradouro):
+        controller.log(f"  → Alterando Endereço*: '{end_tela or 'vazio'}' → '{rec.logradouro}'", "info")
         _preencher_texto_campo(escopo, ["Endereço", "Endereco", "Logradouro"], rec.logradouro)
+        houve_alteracao = True
+    else:
+        controller.log(f"  ✓ Endereço* já confere na tela ({end_tela or 'vazio'}) — mantido.", "info")
 
-    if tem_valor(rec.numero):
-        controller.log(f"  → Preenchendo Número*: {rec.numero}", "info")
+    if tem_valor(rec.numero) and _norm_numero_campo(num_tela) != _norm_numero_campo(rec.numero):
+        controller.log(f"  → Alterando Número*: '{num_tela or 'vazio'}' → '{rec.numero}'", "info")
         _preencher_texto_campo(escopo, ["Número", "Numero", "N°", "Nº"], rec.numero)
+        houve_alteracao = True
+    else:
+        controller.log(f"  ✓ Número* já confere na tela ({num_tela or 'vazio'}) — mantido.", "info")
 
-    if _campo_por_rotulo_no_escopo(escopo, ["Complemento"]) is not None:
-        controller.log(f"  → Preenchendo Complemento: {rec.complemento or '(limpar)'}", "info")
-        _preencher_texto_campo(escopo, ["Complemento"], rec.complemento or "")
+    if campo_comp_existe:
+        if _norm_texto_campo(comp_tela) != _norm_texto_campo(rec.complemento):
+            controller.log(
+                f"  → Alterando Complemento: '{comp_tela or 'vazio'}' → '{rec.complemento or '(vazio)'}'",
+                "info",
+            )
+            _preencher_texto_campo(escopo, ["Complemento"], rec.complemento or "")
+            houve_alteracao = True
+        else:
+            controller.log("  ✓ Complemento já confere na tela — mantido.", "info")
 
-    if tem_valor(rec.bairro):
-        controller.log(f"  → Preenchendo Bairro*: {rec.bairro}", "info")
+    if tem_valor(rec.bairro) and _norm_texto_campo(bairro_tela) != _norm_texto_campo(rec.bairro):
+        controller.log(f"  → Alterando Bairro*: '{bairro_tela or 'vazio'}' → '{rec.bairro}'", "info")
         _preencher_texto_campo(escopo, ["Bairro"], rec.bairro)
+        houve_alteracao = True
+    else:
+        controller.log(f"  ✓ Bairro* já confere na tela ({bairro_tela or 'vazio'}) — mantido.", "info")
 
     if tem_valor(rec.municipio):
-        _preencher_cidade_autocomplete(
-            page,
-            escopo,
-            rec.municipio,
-            rec.uf,
-            getattr(rec, "codigo_ibge", ""),
-            controller,
-        )
+        if _cidade_tela_confere(cid_tela, rec.municipio, rec.uf, getattr(rec, "codigo_ibge", "")):
+            controller.log(f"  ✓ Cidade* já confere na tela ('{cid_tela}') — mantida.", "info")
+        else:
+            controller.log(
+                f"  → Cidade* divergente na tela ('{cid_tela or 'vazio'}' → '{rec.municipio} - {rec.uf}')",
+                "info",
+            )
+            _preencher_cidade_autocomplete(
+                page,
+                escopo,
+                rec.municipio,
+                rec.uf,
+                getattr(rec, "codigo_ibge", ""),
+                controller,
+            )
+            houve_alteracao = True
 
     _emitir_tela(page, controller)
 
-    # 3. Salvar Etapa 1: Botão azul 'Alterar' abaixo do campo 'Referência'
+    # 4. Se nada precisou ser alterado na tela, pula as duas etapas de salvamento
+    if not houve_alteracao:
+        controller.log("  ✓ Endereço já estava idêntico na tela do ERP", "success")
+        return "identico"
+
+    # 5. Salvar Etapa 1: Botão azul 'Alterar' abaixo do campo 'Referência'
     controller.checkpoint()
     controller.log("  → Salvando Etapa 1 (Alterar Endereço abaixo de Referência)...", "info")
     btn_alterar_end = None
@@ -624,7 +722,7 @@ def preencher_endereco_e_salvar_duas_etapas(
     if erro_etapa1:
         raise RuntimeError(f"Erro ao confirmar Endereço (Etapa 1): {erro_etapa1}")
 
-    # 4. Salvar Etapa 2: Botão azul 'Alterar' no topo direito (ao lado de 'Excluir')
+    # 6. Salvar Etapa 2: Botão azul 'Alterar' no topo direito (ao lado de 'Excluir')
     controller.checkpoint()
     controller.log("  → Salvando Etapa 2 (Alterar Participante no topo direito)...", "info")
     page.evaluate("window.scrollTo(0, 0)")
@@ -668,9 +766,10 @@ def preencher_endereco_e_salvar_duas_etapas(
         raise RuntimeError(f"Erro ao salvar Participante (Etapa 2): {erro_etapa2}")
 
     controller.log(f"  ✓ Participante {participante.codigo} atualizado definitivamente!", "success")
+    return "atualizado"
 
 
-def atualizar_endereco_participante(page, participante: ParticipantePDF, controller: ExecutionController):
+def atualizar_endereco_participante(page, participante: ParticipantePDF, controller: ExecutionController) -> str:
     controller.checkpoint()
     controller.log(
         f"=== Atualizando Endereço: Cód. {participante.codigo} | {participante.nome} ===",
@@ -679,7 +778,7 @@ def atualizar_endereco_participante(page, participante: ParticipantePDF, control
     retornar_para_consulta_participantes(page, controller)
     pesquisar_por_cnpj_e_abrir_codigo(page, participante, controller)
     abrir_aba_enderecos_e_editar_principal(page, controller)
-    preencher_endereco_e_salvar_duas_etapas(page, participante, controller)
+    return preencher_endereco_e_salvar_duas_etapas(page, participante, controller)
 
 
 def executar_atualizacao_enderecos_erp(
@@ -721,8 +820,14 @@ def executar_atualizacao_enderecos_erp(
                 )
 
                 try:
-                    atualizar_endereco_participante(page, part, controller)
-                    part.status = "Atualizado no ERP"
+                    desfecho = atualizar_endereco_participante(page, part, controller)
+                    if desfecho == "identico":
+                        part.status = "Atualizado (Igual)"
+                        detalhe_msg = "Endereço já estava idêntico na tela do ERP"
+                    else:
+                        part.status = "Atualizado no ERP"
+                        detalhe_msg = "Endereço atualizado no ERP InfoVia (Etapas 1 e 2 concluídas)"
+
                     res = {
                         "Código": part.codigo,
                         "Nome": part.nome,
@@ -730,7 +835,7 @@ def executar_atualizacao_enderecos_erp(
                         "Endereço PDF": part.endereco_pdf.bruto,
                         "Endereço Receita": part.endereco_receita.bruto if part.endereco_receita else "",
                         "Status": "Sucesso",
-                        "Detalhes": "Endereço atualizado no ERP InfoVia (Etapas 1 e 2 concluídas)",
+                        "Detalhes": detalhe_msg,
                     }
                     resultados.append(res)
                     controller.emit_result_row(res)
