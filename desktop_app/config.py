@@ -6,6 +6,7 @@ from pathlib import Path
 APP_TITLE = "InfoVia Automações"
 APP_VERSION = "2.1.0"
 
+URL_RAIZ = "https://web.infoviasistemas.com.br/"
 URL_LOGIN = "https://web.infoviasistemas.com.br/sistema/"
 URL_CONTRATO = "https://web.infoviasistemas.com.br/sistema/pages/privado/faturamento/contrato/new"
 URL_LISTA_CONTRATOS = "https://web.infoviasistemas.com.br/sistema/pages/privado/faturamento/contrato/list"

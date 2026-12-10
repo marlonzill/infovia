@@ -46,9 +46,15 @@ from core.participante_robot import (
     normalizar_maiusculo,
     pesquisar_por_cnpj_e_abrir_codigo,
     preencher_endereco_e_salvar_duas_etapas,
+    recuperar_sessao_infovia,
     retornar_para_consulta_participantes,
 )
-from core.pdf_participantes import ParticipantePDF, extrair_participantes_pdf
+from core.pdf_participantes import (
+    ParticipantePDF,
+    carregar_sessao_enderecos,
+    extrair_participantes_pdf,
+    salvar_sessao_enderecos,
+)
 from core.receita_api import comparar_enderecos, consultar_cnpj_receita, consultar_lote_receita
 
 __all__ = [
@@ -62,6 +68,7 @@ __all__ = [
     "atualizar_endereco_participante",
     "bairros_equivalentes",
     "carregar_e_validar_planilha",
+    "carregar_sessao_enderecos",
     "ceps_equivalentes",
     "comparar_enderecos",
     "complementos_equivalentes",
@@ -93,7 +100,9 @@ __all__ = [
     "pesquisar_por_cnpj_e_abrir_codigo",
     "preencher_contrato",
     "preencher_endereco_e_salvar_duas_etapas",
+    "recuperar_sessao_infovia",
     "retornar_para_consulta_participantes",
+    "salvar_sessao_enderecos",
     "tem_valor",
     "ufs_equivalentes",
 ]

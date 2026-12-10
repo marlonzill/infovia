@@ -8,7 +8,12 @@ import pandas as pd
 from core.excel_handler import exportar_relatorio_excel
 from core.execution_control import ExecutionController
 from core.participante_robot import executar_atualizacao_enderecos_erp
-from core.pdf_participantes import ParticipantePDF, extrair_participantes_pdf
+from core.pdf_participantes import (
+    ParticipantePDF,
+    carregar_sessao_enderecos,
+    extrair_participantes_pdf,
+    salvar_sessao_enderecos,
+)
 from core.receita_api import consultar_lote_receita
 from ui.components import LiveErpViewer, LiveLogPanel, MetricCard
 from ui.theme import COLORS, FONTS
@@ -24,6 +29,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
         self._controller: ExecutionController | None = None
         self._executando = False
         self._inicio_ts: float | None = None
+        self._caminho_pdf: str = ""
         self._participantes: list[ParticipantePDF] = []
 
         self._construir_ui()
@@ -123,25 +129,25 @@ class EnderecosWorkspace(ctk.CTkFrame):
             row_etapas,
             text="2. Atualizar Divergentes no InfoVia",
             height=36,
-            width=235,
+            width=265,
             fg_color=COLORS["success"],
             hover_color=COLORS["success_hover"],
             font=FONTS["body_bold"],
             state="disabled",
-            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=False),
+            command=self._acao_botao_atualizar_ou_continuar,
         )
         self.btn_atualizar_erp.pack(side="left", padx=(0, 8))
 
         self.btn_reprocessar_erros = ctk.CTkButton(
             row_etapas,
-            text="Reprocessar Erros (0)",
+            text="Reprocessar Só Erros (0)",
             height=36,
-            width=170,
+            width=190,
             fg_color=COLORS["warning"],
             hover_color=COLORS["warning_hover"],
             font=FONTS["body_bold"],
             state="disabled",
-            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=True),
+            command=lambda: self._iniciar_atualizacao_erp(modo_fila="erros"),
         )
         self.btn_reprocessar_erros.pack(side="left")
 
@@ -284,18 +290,51 @@ class EnderecosWorkspace(ctk.CTkFrame):
             )
             return
 
+        self._caminho_pdf = caminho
         self._participantes = participantes
         nome = caminho.replace("\\", "/").split("/")[-1]
         self.lbl_pdf.configure(text=nome, text_color=COLORS["text_primary"])
+
+        resumo_cache = carregar_sessao_enderecos(caminho, self._participantes)
+        if resumo_cache is not None:
+            restaurar = messagebox.askyesno(
+                "Continuar Sessão Anterior",
+                f"Encontramos uma conferência salva para este PDF:\n"
+                f"• {resumo_cache['consultados']} consultados na Receita Federal\n"
+                f"• {resumo_cache['atualizados']} já atualizados/conferidos\n"
+                f"• {resumo_cache['pendentes']} divergentes/erros pendentes\n\n"
+                "Deseja restaurar o progresso anterior para continuar de onde parou?",
+            )
+            if not restaurar:
+                self._participantes = extrair_participantes_pdf(caminho)
+
         self._atualizar_metricas()
         self._renderizar_tabela()
 
-        pj_validas = sum(1 for p in participantes if p.status == "Aguardando Consulta")
+        pj_pendentes = sum(
+            1 for p in self._participantes if p.status in ("Aguardando Consulta", "Erro Consulta CNPJ")
+        )
+        divs = self._contar_divergentes()
+        erros = self._contar_erros_erp()
         self._atualizar_botoes_acao()
         self.btn_exportar.configure(state="normal")
-        self.lbl_prog.configure(text=f"PDF lido: {len(participantes)} participantes ({pj_validas} Jurídicas aptas para consulta).")
+        if divs > 0 or erros > 0:
+            self.lbl_prog.configure(
+                text=f"Sessão restaurada: {divs} divergente(s) e {erros} erro(s) prontos para continuar no InfoVia."
+            )
+        else:
+            self.lbl_prog.configure(
+                text=f"PDF lido: {len(self._participantes)} participantes ({pj_pendentes} Jurídicas aptas para consulta)."
+            )
         self.progress.set(0.0)
         self.tabs.set("Participantes Extraídos")
+
+    def _contar_divergentes(self) -> int:
+        return sum(
+            1
+            for p in self._participantes
+            if p.selecionado and p.endereco_receita is not None and p.status == "Divergente (Atualizar)"
+        )
 
     def _contar_erros_erp(self) -> int:
         return sum(
@@ -305,29 +344,34 @@ class EnderecosWorkspace(ctk.CTkFrame):
         )
 
     def _atualizar_botoes_acao(self):
-        pj_validas = sum(1 for p in self._participantes if p.status == "Aguardando Consulta")
-        divs = sum(
-            1
-            for p in self._participantes
-            if p.selecionado and p.endereco_receita is not None and p.status == "Divergente (Atualizar)"
+        pj_pendentes = sum(
+            1 for p in self._participantes if p.status in ("Aguardando Consulta", "Erro Consulta CNPJ")
         )
+        divs = self._contar_divergentes()
         erros = self._contar_erros_erp()
 
-        self.btn_reprocessar_erros.configure(text=f"Reprocessar Erros ({erros})")
+        if erros > 0 and divs > 0:
+            self.btn_atualizar_erp.configure(text=f"2. Continuar Faltantes + Erros ({divs + erros})")
+        elif divs > 0:
+            self.btn_atualizar_erp.configure(text=f"2. Atualizar Divergentes ({divs})")
+        else:
+            self.btn_atualizar_erp.configure(text="2. Atualizar Divergentes no InfoVia")
+
+        self.btn_reprocessar_erros.configure(text=f"Reprocessar Só Erros ({erros})")
         if self._executando:
             self.btn_consultar.configure(state="disabled")
             self.btn_atualizar_erp.configure(state="disabled")
             self.btn_reprocessar_erros.configure(state="disabled")
         else:
-            self.btn_consultar.configure(state="normal" if pj_validas > 0 else "disabled")
-            self.btn_atualizar_erp.configure(state="normal" if divs > 0 else "disabled")
+            self.btn_consultar.configure(state="normal" if pj_pendentes > 0 else "disabled")
+            self.btn_atualizar_erp.configure(state="normal" if (divs > 0 or erros > 0) else "disabled")
             self.btn_reprocessar_erros.configure(state="normal" if erros > 0 else "disabled")
 
     def _atualizar_metricas(self):
         total = len(self._participantes)
         pf = sum(1 for p in self._participantes if p.status == "Ignorado - Pessoa Física")
         pj = sum(1 for p in self._participantes if p.tipo == "Jurídica" and p.status != "CNPJ Inválido")
-        div = sum(1 for p in self._participantes if p.status == "Divergente (Atualizar)")
+        div = sum(1 for p in self._participantes if p.status in ("Divergente (Atualizar)", "Erro ERP"))
         self.m_total.set_value(str(total))
         self.m_pf.set_value(str(pf), COLORS["text_muted"])
         self.m_pj.set_value(str(pj), COLORS["accent"])
@@ -413,6 +457,10 @@ class EnderecosWorkspace(ctk.CTkFrame):
         if self.on_lock_change:
             self.on_lock_change(travar)
 
+    def _salvar_checkpoint_sessao(self):
+        if self._caminho_pdf and self._participantes:
+            salvar_sessao_enderecos(self._caminho_pdf, self._participantes)
+
     def _iniciar_consulta_receita(self):
         if self._executando or not self._participantes:
             return
@@ -429,12 +477,26 @@ class EnderecosWorkspace(ctk.CTkFrame):
         )
 
         def worker():
-            consultar_lote_receita(self._participantes, self._controller)
+            consultar_lote_receita(
+                self._participantes,
+                self._controller,
+                on_checkpoint=self._salvar_checkpoint_sessao,
+            )
             self._ui_queue.put(("done_receita",))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _iniciar_atualizacao_erp(self, apenas_erros: bool = False):
+    def _acao_botao_atualizar_ou_continuar(self):
+        erros = self._contar_erros_erp()
+        divs = self._contar_divergentes()
+        if erros > 0 and divs > 0:
+            self._iniciar_atualizacao_erp(modo_fila="pendentes_e_erros")
+        elif erros > 0 and divs == 0:
+            self._iniciar_atualizacao_erp(modo_fila="erros")
+        else:
+            self._iniciar_atualizacao_erp(modo_fila="divergentes")
+
+    def _iniciar_atualizacao_erp(self, apenas_erros: bool = False, modo_fila: str | None = None):
         if self._executando or not self._participantes:
             return
         _, usuario, senha = self.sidebar.obter_credenciais()
@@ -442,17 +504,26 @@ class EnderecosWorkspace(ctk.CTkFrame):
             messagebox.showwarning("Credenciais", "Informe Usuário e Senha na barra lateral antes de atualizar o ERP.")
             return
 
-        status_alvo = "Erro ERP" if apenas_erros else "Divergente (Atualizar)"
+        if modo_fila is None:
+            modo_fila = "erros" if apenas_erros else "divergentes"
+
+        if modo_fila == "erros":
+            status_validos = {"Erro ERP"}
+        elif modo_fila == "pendentes_e_erros":
+            status_validos = {"Erro ERP", "Divergente (Atualizar)"}
+        else:
+            status_validos = {"Divergente (Atualizar)"}
+
         fila_alvo = [
             p
             for p in self._participantes
-            if p.selecionado and p.endereco_receita is not None and p.status == status_alvo
+            if p.selecionado and p.endereco_receita is not None and p.status in status_validos
         ]
         if not fila_alvo:
             msg = (
                 "Não há participantes com erro para reprocessar."
-                if apenas_erros
-                else "Não há participantes divergentes para atualizar no InfoVia."
+                if modo_fila == "erros"
+                else "Não há participantes divergentes ou com erro pendente para atualizar no InfoVia."
             )
             messagebox.showinfo("Endereços", msg)
             return
@@ -477,21 +548,33 @@ class EnderecosWorkspace(ctk.CTkFrame):
                 participantes=self._participantes,
                 controller=self._controller,
                 headless=True,
-                apenas_erros=apenas_erros,
+                apenas_erros=(modo_fila == "erros"),
+                modo_fila=modo_fila,
+                on_checkpoint=self._salvar_checkpoint_sessao,
             )
             self._ui_queue.put(("done_erp", df_res, self._controller.is_cancelled))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _perguntar_reprocessar_erros(self, qtd_erros: int):
-        if self._executando or qtd_erros <= 0:
+    def _perguntar_continuar_ou_reprocessar(self, qtd_erros: int, qtd_divs: int):
+        if self._executando:
             return
-        if messagebox.askyesno(
-            "Reprocessar Erros",
-            f"{qtd_erros} participante(s) falharam durante a atualização.\n"
-            "Deseja tentar reprocessar apenas os que deram erro?",
-        ):
-            self._iniciar_atualizacao_erp(apenas_erros=True)
+        if qtd_erros > 0 and qtd_divs > 0:
+            if messagebox.askyesno(
+                "Continuar Atualização",
+                f"A execução foi interrompida antes do fim.\n\n"
+                f"• {qtd_erros} participante(s) com erro no ERP\n"
+                f"• {qtd_divs} divergente(s) ainda aguardando atualização\n\n"
+                f"Deseja retomar agora processando todos os {qtd_erros + qtd_divs} restante(s)?",
+            ):
+                self._iniciar_atualizacao_erp(modo_fila="pendentes_e_erros")
+        elif qtd_erros > 0:
+            if messagebox.askyesno(
+                "Reprocessar Erros",
+                f"{qtd_erros} participante(s) falharam durante a atualização.\n"
+                "Deseja tentar reprocessar apenas os que deram erro?",
+            ):
+                self._iniciar_atualizacao_erp(modo_fila="erros")
 
     def _alternar_pausa(self):
         if not self._controller or not self._executando:
@@ -541,9 +624,17 @@ class EnderecosWorkspace(ctk.CTkFrame):
                     self._renderizar_tabela()
                     self._atualizar_botoes_acao()
                     self.btn_exportar.configure(state="normal")
+                    self._salvar_checkpoint_sessao()
                     qtd_erros = self._contar_erros_erp()
-                    if not cancelado and qtd_erros > 0:
-                        self.after(120, lambda n=qtd_erros: self._perguntar_reprocessar_erros(n))
+                    qtd_divs = self._contar_divergentes()
+                    if (qtd_erros > 0 or qtd_divs > 0) and not cancelado:
+                        self.lbl_prog.configure(
+                            text=f"Interrompido: {qtd_erros} erro(s) e {qtd_divs} divergente(s) restante(s). Clique em 'Continuar Faltantes + Erros'."
+                        )
+                        self.after(
+                            120,
+                            lambda e=qtd_erros, d=qtd_divs: self._perguntar_continuar_ou_reprocessar(e, d),
+                        )
         except queue.Empty:
             pass
         finally:

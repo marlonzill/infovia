@@ -206,7 +206,7 @@ export function EnderecosWorkspace() {
 
   const iniciarConsultaReceita = async () => {
     const elegiveis = participantes.filter(
-      (p) => p.status !== 'Ignorado - Pessoa Física' && p.status !== 'CNPJ Inválido'
+      (p) => p.status === 'Aguardando Consulta' || p.status === 'Erro Consulta CNPJ'
     );
     if (elegiveis.length === 0) return;
 

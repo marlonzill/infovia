@@ -160,18 +160,23 @@ def comparar_enderecos(pdf_end: EnderecoInfo, rec_end: EnderecoInfo) -> list[str
 def consultar_lote_receita(
     participantes: list[ParticipantePDF],
     controller: ExecutionController,
+    on_checkpoint=None,
 ) -> list[ParticipantePDF]:
     controller.start()
-    elegiveis = [p for p in participantes if p.status not in ("Ignorado - Pessoa Física", "CNPJ Inválido")]
+    elegiveis = [
+        p
+        for p in participantes
+        if p.status in ("Aguardando Consulta", "Erro Consulta CNPJ")
+    ]
     total = len(elegiveis)
 
     if total == 0:
-        controller.log("⚠ Nenhuma Pessoa Jurídica válida encontrada para consulta.", "warning")
+        controller.log("⚠ Nenhuma Pessoa Jurídica pendente de consulta na Receita Federal.", "warning")
         controller.finish(cancelled=False)
         return participantes
 
     session = requests.Session()
-    session.headers.update({"User-Agent": "InfoViaContratosDesktop/2.0"})
+    session.headers.update({"User-Agent": "InfoViaAutomacoes/2.1"})
     cancelado = False
 
     try:
@@ -214,6 +219,13 @@ def consultar_lote_receita(
                 "Status": p.status,
                 "Detalhes": p.detalhes,
             })
+
+            if on_checkpoint and (idx + 1) % 20 == 0:
+                try:
+                    on_checkpoint()
+                except Exception:
+                    pass
+
             # Pausa leve para evitar bloqueio por excesso de requisições
             time.sleep(0.35)
 
@@ -224,6 +236,11 @@ def consultar_lote_receita(
         else:
             controller.log(f"❌ Erro na consulta em lote: {e}", "error")
     finally:
+        if on_checkpoint:
+            try:
+                on_checkpoint()
+            except Exception:
+                pass
         session.close()
         controller.finish(cancelled=cancelado)
 

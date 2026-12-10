@@ -5,7 +5,7 @@ import unicodedata
 import pandas as pd
 from playwright.sync_api import sync_playwright
 
-from config import MAX_ERROS_SEGUIDOS, get_screenshots_dir
+from config import MAX_ERROS_SEGUIDOS, URL_RAIZ, get_screenshots_dir
 from core.address_normalizer import (
     bairros_equivalentes,
     ceps_equivalentes,
@@ -17,6 +17,7 @@ from core.address_normalizer import (
 )
 from core.erp_selectors import (
     aguardar_rede,
+    esta_na_tela_login,
     verificar_alertas_erro_erp,
 )
 from core.execution_control import ExecutionCancelledError, ExecutionController
@@ -670,18 +671,24 @@ def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 
 def _termos_busca_cidade(municipio: str, codigo_ibge: str = "") -> list[str]:
     """
     Monta termos de busca para o autocomplete de Cidade* no InfoVia:
-      1. Código IBGE (ex: '4301701'), se disponível
-      2. Maior palavra sem acento do município (ex: 'COTEGIPE')
-      3. Primeiras 4 letras sem acento (ex: 'BARA')
+      1. Nome completo normalizado do município (ex: 'SAO PAULO', 'PASSO FUNDO')
+      2. Código IBGE (ex: '4301701'), se disponível
+      3. Maior palavra sem acento do município (ex: 'COTEGIPE')
+      4. Primeiras 4 letras sem acento (ex: 'BARA')
     """
     termos = []
+    mun_upper = normalizar_maiusculo(municipio)
+    if mun_upper and len(mun_upper) >= 3:
+        termos.append(mun_upper)
+
     ibge = re.sub(r"\D", "", str(codigo_ibge or ""))
-    if len(ibge) >= 6:
+    if len(ibge) >= 6 and ibge not in termos:
         termos.append(ibge)
 
-    mun_upper = normalizar_maiusculo(municipio)
-    stopwords = {"DE", "DA", "DO", "DOS", "DAS", "E"}
+    stopwords = {"DE", "DA", "DO", "DOS", "DAS", "E", "SAO", "SANTA", "SANTO"}
     palavras = [p for p in re.split(r"\s+", mun_upper) if len(p) >= 4 and p not in stopwords]
+    if not palavras:
+        palavras = [p for p in re.split(r"\s+", mun_upper) if len(p) >= 4]
     if palavras:
         maior = max(palavras, key=len)
         if maior not in termos:
@@ -691,8 +698,6 @@ def _termos_busca_cidade(municipio: str, codigo_ibge: str = "") -> list[str]:
         pref4 = mun_upper[:4]
         if pref4 not in termos:
             termos.append(pref4)
-    elif mun_upper and mun_upper not in termos:
-        termos.append(mun_upper)
 
     return termos
 
@@ -753,7 +758,13 @@ def _preencher_cidade_autocomplete(
             # 1. Correspondência exata pelo código IBGE
             if ibge_limpo and re.search(rf"(?<!\d){re.escape(ibge_limpo)}(?!\d)", t_norm):
                 escolhido = i
+                melhor_score = 1.0
                 break
+
+            # Se a opção traz um código IBGE de 7 dígitos diferente do oficial, descarta na hora
+            m_ibge_op = re.search(r"-\s*(\d{7})\b", t_norm)
+            if ibge_limpo and len(ibge_limpo) == 7 and m_ibge_op and m_ibge_op.group(1) != ibge_limpo:
+                continue
 
             # 2. Correspondência exata de 'MUNICIPIO - UF' normalizado (sem acento, maiúsculo)
             tem_mun_uf = bool(
@@ -762,18 +773,22 @@ def _preencher_cidade_autocomplete(
             )
             if tem_mun_uf:
                 escolhido = i
+                melhor_score = 1.0
                 break
 
-            # 3. Similaridade ponderada entre 'MUNICIPIO - UF' e parte inicial da opção
-            parte_cidade_uf = " - ".join(t_norm.split(" - ")[:2]) if " - " in t_norm else t_norm
-            score = difflib.SequenceMatcher(None, alvo_completo, parte_cidade_uf).ratio()
-            if uf_norm and re.search(rf"-\s*{re.escape(uf_norm)}\s*(?:-|$)", t_norm):
-                score += 0.15
+            # 3. Compara apenas o nome do município (com verificação de UF para não trocar de cidade)
+            partes_op = [p.strip() for p in t_norm.split(" - ") if p.strip()]
+            mun_op = partes_op[0] if partes_op else t_norm
+            uf_op = partes_op[1] if len(partes_op) >= 2 and len(partes_op[1]) == 2 else ""
+            if uf_norm and uf_op and uf_op != uf_norm:
+                continue
+
+            score = difflib.SequenceMatcher(None, mun_norm, mun_op).ratio()
             if score > melhor_score:
                 melhor_score = score
                 escolhido = i
 
-        if escolhido is not None and (melhor_score >= 0.68 or ibge_limpo or alvo_completo in normalizar_maiusculo(textos[escolhido])):
+        if escolhido is not None and melhor_score >= 0.85:
             selecionada = textos[escolhido].strip()
             controller.log(f"    Cidade selecionada: {selecionada}", "info")
             painel.nth(escolhido).click()
@@ -1036,6 +1051,65 @@ def atualizar_endereco_participante(
     return preencher_endereco_e_salvar_duas_etapas(page, participante, controller)
 
 
+def recuperar_sessao_infovia(
+    browser,
+    context,
+    page,
+    usuario: str,
+    senha: str,
+    controller: ExecutionController,
+):
+    """
+    Recupera o InfoVia ERP quando a tela trava, cai a sessão ou ocorre 403/timeout:
+      1. Tenta reabrir https://web.infoviasistemas.com.br/ na aba atual, refazer login se
+         necessário e navegar até Consulta de Participantes.
+      2. Se a aba atual estiver travada/fechada, recria um contexto limpo no navegador
+         em segundo plano e reconecta do zero em https://web.infoviasistemas.com.br/.
+    """
+    controller.checkpoint()
+    controller.log(
+        f"🔄 Tela do InfoVia ERP sem resposta — reabrindo {URL_RAIZ}...",
+        "warning",
+    )
+
+    for tentativa in (1, 2):
+        controller.checkpoint()
+        if tentativa == 2 or page is None or page.is_closed():
+            controller.log(
+                f"🔄 Reiniciando guia do navegador e reconectando em {URL_RAIZ}...",
+                "warning",
+            )
+            try:
+                if context is not None:
+                    context.close()
+            except Exception:
+                pass
+            context, page = _criar_contexto_e_pagina(browser)
+
+        try:
+            page.goto(URL_RAIZ, wait_until="domcontentloaded", timeout=25000)
+            aguardar_rede(page, 10000)
+            time.sleep(0.8)
+            _emitir_tela(page, controller)
+
+            if esta_na_tela_login(page):
+                login(page, usuario, senha, controller)
+
+            retornar_para_consulta_participantes(page, controller)
+            if _ja_esta_na_tela_consulta(page):
+                controller.log("  ✓ Sessão do InfoVia restaurada na tela de Consulta.", "success")
+                return context, page, True
+        except ExecutionCancelledError:
+            raise
+        except Exception as rec_err:
+            controller.log(
+                f"  ⚠ Tentativa {tentativa} de recuperação falhou: {rec_err}",
+                "warning",
+            )
+
+    return context, page, False
+
+
 def executar_atualizacao_enderecos_erp(
     usuario: str,
     senha: str,
@@ -1043,24 +1117,41 @@ def executar_atualizacao_enderecos_erp(
     controller: ExecutionController,
     headless: bool = True,
     apenas_erros: bool = False,
+    modo_fila: str | None = None,
+    on_checkpoint=None,
 ) -> pd.DataFrame:
     controller.start()
-    status_alvo = "Erro ERP" if apenas_erros else "Divergente (Atualizar)"
+
+    if modo_fila is None:
+        modo_fila = "erros" if apenas_erros else "divergentes"
+
+    if modo_fila == "erros":
+        status_validos = {"Erro ERP"}
+    elif modo_fila == "pendentes_e_erros":
+        status_validos = {"Erro ERP", "Divergente (Atualizar)"}
+    else:
+        status_validos = {"Divergente (Atualizar)"}
+
     fila = [
         p
         for p in participantes
-        if p.selecionado and p.endereco_receita is not None and p.status == status_alvo
+        if p.selecionado and p.endereco_receita is not None and p.status in status_validos
     ]
+    if modo_fila == "pendentes_e_erros":
+        # Prioriza reprocessar os que deram erro antes de continuar o restante dos divergentes
+        fila.sort(key=lambda p: 0 if p.status == "Erro ERP" else 1)
+
     resultados = []
     total = len(fila)
     seguidas = 0
     cancelado = False
+    parou_por_erros = False
 
     if total == 0:
         msg_vazio = (
             "⚠ Nenhum participante com erro selecionado para reprocessar."
-            if apenas_erros
-            else "⚠ Nenhum participante divergente selecionado para atualizar no ERP."
+            if modo_fila == "erros"
+            else "⚠ Nenhum participante divergente ou com erro pendente para atualizar no ERP."
         )
         controller.log(msg_vazio, "warning")
         controller.finish(cancelled=False)
@@ -1075,8 +1166,22 @@ def executar_atualizacao_enderecos_erp(
             login(page, usuario, senha, controller)
 
             # Início da fila: navega pelo menu lateral esquerdo até Consulta de Participantes
-            retornar_para_consulta_participantes(page, controller)
-            na_tela_consulta = True
+            try:
+                retornar_para_consulta_participantes(page, controller)
+                na_tela_consulta = _ja_esta_na_tela_consulta(page)
+            except ExecutionCancelledError:
+                raise
+            except Exception:
+                na_tela_consulta = False
+
+            if not na_tela_consulta:
+                context, page, na_tela_consulta = recuperar_sessao_infovia(
+                    browser, context, page, usuario, senha, controller
+                )
+                if not na_tela_consulta:
+                    raise RuntimeError(
+                        f"Não foi possível acessar a Consulta de Participantes em {URL_RAIZ}."
+                    )
 
             for idx, part in enumerate(fila):
                 controller.checkpoint()
@@ -1085,13 +1190,41 @@ def executar_atualizacao_enderecos_erp(
                     f"Atualizando {idx + 1} de {total}: Cód. {part.codigo} ({part.nome[:34]})",
                 )
 
-                try:
-                    desfecho = atualizar_endereco_participante(
-                        page,
-                        part,
-                        controller,
-                        navegar_consulta=not na_tela_consulta,
-                    )
+                desfecho = None
+                erro_final = None
+
+                for tentativa_item in (1, 2):
+                    try:
+                        desfecho = atualizar_endereco_participante(
+                            page,
+                            part,
+                            controller,
+                            navegar_consulta=not na_tela_consulta,
+                        )
+                        erro_final = None
+                        break
+                    except ExecutionCancelledError:
+                        raise
+                    except Exception as e:
+                        erro_final = e
+                        motivo_tmp = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+                        if tentativa_item == 1:
+                            controller.log(
+                                f"  ⚠ Falha no participante {part.codigo} ({motivo_tmp}). "
+                                f"Recuperando {URL_RAIZ} para tentar novamente...",
+                                "warning",
+                            )
+                            context, page, recuperou = recuperar_sessao_infovia(
+                                browser, context, page, usuario, senha, controller
+                            )
+                            na_tela_consulta = recuperou
+                            if not recuperou:
+                                break
+                            time.sleep(0.4)
+                        else:
+                            break
+
+                if erro_final is None:
                     if desfecho == "identico":
                         part.status = "Atualizado (Igual)"
                         detalhe_msg = "Endereço já estava idêntico na tela do ERP"
@@ -1112,23 +1245,12 @@ def executar_atualizacao_enderecos_erp(
                     resultados.append(res)
                     controller.emit_result_row(res)
                     seguidas = 0
-
-                except ExecutionCancelledError:
-                    res = {
-                        "Código": part.codigo,
-                        "Nome": part.nome,
-                        "CNPJ": part.documento,
-                        "Endereço PDF": part.endereco_pdf.bruto,
-                        "Endereço Receita": part.endereco_receita.bruto if part.endereco_receita else "",
-                        "Status": "Cancelado",
-                        "Detalhes": "Execução cancelada pelo usuário",
-                    }
-                    resultados.append(res)
-                    controller.emit_result_row(res)
-                    raise
-
-                except Exception as e:
-                    motivo = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+                else:
+                    motivo = (
+                        str(erro_final).strip().splitlines()[0]
+                        if str(erro_final).strip()
+                        else type(erro_final).__name__
+                    )
                     controller.log(f"  ❌ Erro no participante {part.codigo}: {motivo}", "error")
                     part.status = "Erro ERP"
                     part.detalhes = motivo
@@ -1146,43 +1268,86 @@ def executar_atualizacao_enderecos_erp(
                     seguidas += 1
 
                     try:
-                        _emitir_tela(page, controller)
-                        nome_print = f"erro_participante_{re.sub(r'[^0-9A-Za-z]+', '_', part.codigo)}.png"
-                        page.screenshot(path=str(get_screenshots_dir() / nome_print))
+                        if not page.is_closed():
+                            _emitir_tela(page, controller)
+                            nome_print = f"erro_participante_{re.sub(r'[^0-9A-Za-z]+', '_', part.codigo)}.png"
+                            page.screenshot(path=str(get_screenshots_dir() / nome_print))
                     except Exception:
                         pass
 
                     if seguidas >= MAX_ERROS_SEGUIDOS:
+                        parou_por_erros = True
+                        restantes = total - (idx + 1)
                         controller.log(
-                            f"⚠ {seguidas} erros seguidos. Atualização de endereços parada por segurança.",
+                            f"⚠ {seguidas} erros seguidos após recuperação de sessão. "
+                            f"Pausa de segurança ({restantes} pendente(s) na fila).",
                             "warning",
                         )
+                        if on_checkpoint:
+                            try:
+                                on_checkpoint()
+                            except Exception:
+                                pass
                         break
 
-                finally:
-                    na_tela_consulta = False
-                    # Garante retorno direto para a tela de Consulta após salvar ou falhar
-                    if not controller.is_cancelled and not page.is_closed():
-                        try:
-                            retornar_para_consulta_participantes(page, controller)
-                            na_tela_consulta = True
-                        except ExecutionCancelledError:
-                            raise
-                        except Exception as ret_err:
-                            controller.log(
-                                f"  ⚠ Aviso ao retornar para consulta: {ret_err}",
-                                "warning",
-                            )
+                if on_checkpoint and (idx + 1) % 5 == 0:
+                    try:
+                        on_checkpoint()
+                    except Exception:
+                        pass
 
-            controller.progress(1.0, "Atualização de endereços concluída!")
+                # Garante que o próximo participante comece com a tela de Consulta limpa e ativa
+                na_tela_consulta = False
+                if not controller.is_cancelled:
+                    try:
+                        if page is not None and not page.is_closed():
+                            retornar_para_consulta_participantes(page, controller)
+                            na_tela_consulta = _ja_esta_na_tela_consulta(page)
+                    except ExecutionCancelledError:
+                        raise
+                    except Exception as ret_err:
+                        controller.log(
+                            f"  ⚠ Tela não retornou para consulta ({ret_err}). Reabrindo {URL_RAIZ}...",
+                            "warning",
+                        )
+
+                    if not na_tela_consulta:
+                        context, page, na_tela_consulta = recuperar_sessao_infovia(
+                            browser, context, page, usuario, senha, controller
+                        )
+                        if not na_tela_consulta:
+                            parou_por_erros = True
+                            controller.log(
+                                "❌ Não foi possível reconectar ao InfoVia ERP. Execução pausada para retomada posterior.",
+                                "error",
+                            )
+                            break
+
+            if parou_por_erros:
+                pct_real = len(resultados) / total if total else 0.0
+                controller.progress(
+                    pct_real,
+                    f"Interrompido após {len(resultados)} de {total}. Clique em 'Continuar Faltantes + Erros' para retomar.",
+                )
+            else:
+                controller.progress(1.0, "Atualização de endereços concluída!")
 
         except ExecutionCancelledError:
             cancelado = True
             controller.log("🛑 Atualização no ERP cancelada pelo usuário.", "warning")
+        except Exception as fatal_err:
+            parou_por_erros = True
+            controller.log(f"❌ Falha de conexão com o InfoVia ERP: {fatal_err}", "error")
         finally:
+            if on_checkpoint:
+                try:
+                    on_checkpoint()
+                except Exception:
+                    pass
             try:
                 time.sleep(0.5)
-                context.close()
+                if context is not None:
+                    context.close()
                 browser.close()
             except Exception:
                 pass

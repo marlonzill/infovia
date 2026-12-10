@@ -282,3 +282,99 @@ def extrair_participantes_pdf(caminho_pdf: str) -> list[ParticipantePDF]:
         participantes.append(atual)
 
     return participantes
+
+
+def _caminho_sessao_enderecos():
+    from config import get_app_data_dir
+
+    return get_app_data_dir() / "sessao_enderecos.json"
+
+
+def _chave_pdf(caminho_pdf: str) -> str:
+    import os
+
+    nome = os.path.basename(str(caminho_pdf or "")).strip().lower()
+    try:
+        tam = os.path.getsize(caminho_pdf)
+    except Exception:
+        tam = 0
+    return f"{nome}:{tam}"
+
+
+def salvar_sessao_enderecos(caminho_pdf: str, participantes: list[ParticipantePDF]) -> None:
+    import json
+
+    if not caminho_pdf or not participantes:
+        return
+    try:
+        payload = {
+            "chave_pdf": _chave_pdf(caminho_pdf),
+            "caminho_pdf": str(caminho_pdf),
+            "itens": [
+                {
+                    "codigo": p.codigo,
+                    "documento": p.documento,
+                    "status": p.status,
+                    "detalhes": p.detalhes,
+                    "divergencias": p.divergencias,
+                    "selecionado": p.selecionado,
+                    "endereco_receita": asdict(p.endereco_receita) if p.endereco_receita else None,
+                }
+                for p in participantes
+            ],
+        }
+        _caminho_sessao_enderecos().write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+def carregar_sessao_enderecos(caminho_pdf: str, participantes: list[ParticipantePDF]) -> dict | None:
+    import json
+
+    arq = _caminho_sessao_enderecos()
+    if not arq.exists() or not caminho_pdf or not participantes:
+        return None
+    try:
+        dados = json.loads(arq.read_text(encoding="utf-8"))
+        if dados.get("chave_pdf") != _chave_pdf(caminho_pdf):
+            return None
+        itens_salvos = dados.get("itens") or []
+        mapa = {(str(it.get("codigo")), str(it.get("documento"))): it for it in itens_salvos}
+
+        consultados = 0
+        atualizados = 0
+        pendentes = 0
+        for p in participantes:
+            it = mapa.get((str(p.codigo), str(p.documento)))
+            if not it:
+                continue
+            rec_dict = it.get("endereco_receita")
+            if isinstance(rec_dict, dict):
+                p.endereco_receita = EnderecoInfo(**rec_dict)
+                consultados += 1
+            if it.get("status"):
+                p.status = str(it["status"])
+            if "detalhes" in it:
+                p.detalhes = str(it.get("detalhes") or "")
+            if isinstance(it.get("divergencias"), list):
+                p.divergencias = [str(x) for x in it["divergencias"]]
+            if "selecionado" in it:
+                p.selecionado = bool(it["selecionado"])
+
+            if p.status in ("Atualizado no ERP", "Atualizado (Igual)"):
+                atualizados += 1
+            elif p.status in ("Divergente (Atualizar)", "Erro ERP"):
+                pendentes += 1
+
+        if consultados == 0 and atualizados == 0:
+            return None
+        return {
+            "consultados": consultados,
+            "atualizados": atualizados,
+            "pendentes": pendentes,
+        }
+    except Exception:
+        return None
+
