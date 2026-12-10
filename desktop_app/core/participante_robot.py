@@ -3,6 +3,7 @@ import re
 import time
 import unicodedata
 import pandas as pd
+import requests
 from playwright.sync_api import sync_playwright
 
 from config import MAX_ERROS_SEGUIDOS, URL_RAIZ, get_screenshots_dir
@@ -46,6 +47,88 @@ def _emitir_tela(page, controller: ExecutionController):
     controller.emit_frame(page)
 
 
+def _verificar_pagina_erro_http(page) -> str | None:
+    """Detecta imediatamente páginas de erro HTTP (403/502/503/504) ou sessão expirada."""
+    if page is None or page.is_closed():
+        return "Guia do navegador fechada"
+    try:
+        titulo = (page.title() or "").strip().lower()
+    except Exception:
+        titulo = ""
+
+    try:
+        texto = (
+            page.evaluate(
+                "() => (document.body && document.body.innerText ? document.body.innerText.slice(0, 800) : '')"
+            )
+            or ""
+        ).strip()
+    except Exception:
+        texto = ""
+
+    texto_low = texto.lower()
+    if "403 forbidden" in titulo or "403 forbidden" in texto_low or "http error 403" in texto_low:
+        return "HTTP 403 Forbidden (bloqueio/sessão InfoVia)"
+    if re.match(r"^\s*403\b", texto_low) and len(texto_low) < 250:
+        return "HTTP 403 Forbidden (bloqueio/sessão InfoVia)"
+    if any(cod in titulo or cod in texto_low for cod in ("502 bad gateway", "503 service", "504 gateway")):
+        return "Erro temporário HTTP 502/503/504 no servidor InfoVia"
+    if any(exp in texto_low for exp in ("viewexpiredexception", "sessão expirada", "sessao expirada")):
+        return "Sessão expirada (ViewExpired) no InfoVia"
+    return None
+
+
+def _garantir_pagina_saudavel(page):
+    err = _verificar_pagina_erro_http(page)
+    if err:
+        raise RuntimeError(err)
+
+
+def _pagina_com_erro_ou_travada(page) -> bool:
+    if page is None or page.is_closed():
+        return True
+    if _verificar_pagina_erro_http(page) is not None:
+        return True
+    return esta_na_tela_login(page)
+
+
+def _aguardar_primefaces_livre(page, timeout_ms: int = 5000):
+    """Aguarda a fila AJAX do PrimeFaces e bloqueios visuais terminarem antes de interagir."""
+    aguardar_rede(page, min(timeout_ms, 2500))
+    limite = time.time() + (timeout_ms / 1000.0)
+    while time.time() < limite:
+        if _verificar_pagina_erro_http(page) is not None:
+            return
+        try:
+            ocupado = page.evaluate(
+                """() => {
+                    try {
+                        if (window.PrimeFaces && window.PrimeFaces.ajax && window.PrimeFaces.ajax.Queue) {
+                            if (typeof window.PrimeFaces.ajax.Queue.isEmpty === 'function' && !window.PrimeFaces.ajax.Queue.isEmpty()) {
+                                return true;
+                            }
+                        }
+                        if (window.jQuery && window.jQuery.active > 0) {
+                            return true;
+                        }
+                        const loaders = document.querySelectorAll('.ui-blockui, .layout-ajax-loader, [id*="statusDialog"]');
+                        for (const el of loaders) {
+                            const st = window.getComputedStyle(el);
+                            if (st && st.display !== 'none' && st.visibility !== 'hidden' && el.offsetParent !== null) {
+                                return true;
+                            }
+                        }
+                    } catch (e) {}
+                    return false;
+                }"""
+            )
+            if not ocupado:
+                return
+        except Exception:
+            return
+        time.sleep(0.12)
+
+
 def _tentar_localizar_input_cnpj_imediato(page):
     """Tenta localizar o campo de filtro 'CNPJ' já visível sem aguardar timeout."""
     lbl = page.locator("label:visible, span:visible, td:visible").filter(
@@ -75,11 +158,15 @@ def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 20000):
     """Aguarda o campo de filtro 'CNPJ' ficar visível na tela de Participantes e o retorna."""
     limite = time.time() + (timeout_ms / 1000.0)
     while time.time() < limite:
+        _garantir_pagina_saudavel(page)
+        if esta_na_tela_login(page):
+            raise RuntimeError("Sessão redirecionada para a tela de login.")
         campo = _tentar_localizar_input_cnpj_imediato(page)
         if campo is not None:
             return campo
         time.sleep(0.25)
 
+    _garantir_pagina_saudavel(page)
     raise RuntimeError("Campo de filtro 'CNPJ' não ficou visível na tela de Participantes.")
 
 
@@ -364,6 +451,7 @@ def retornar_para_consulta_participantes(page, controller: ExecutionController):
       3. Plano B: caso o campo CNPJ ainda não apareça, usa a barra de busca global no topo.
     """
     controller.checkpoint()
+    _garantir_pagina_saudavel(page)
 
     try:
         page.keyboard.press("Escape")
@@ -501,8 +589,40 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
     raise RuntimeError("Ícone de lápis azul (Editar) não encontrado na linha.")
 
 
+def _localizar_linha_participante_por_codigo(page, cod_alvo: str):
+    tabela = page.locator(".ui-datatable:visible, table:has(tbody.ui-datatable-data):visible").first
+    linhas = tabela.locator("tbody.ui-datatable-data tr:visible")
+    linhas.first.wait_for(state="visible", timeout=15000)
+
+    total = linhas.count()
+    for i in range(total):
+        linha = linhas.nth(i)
+        texto_linha = normalizar_texto(linha.inner_text())
+        if "nenhum registro" in texto_linha:
+            continue
+        primeira_col = limpar_codigo(linha.locator("td").first.inner_text().strip())
+        if primeira_col == cod_alvo:
+            return tabela, linha, total
+    return tabela, None, total
+
+
+def _edicao_participante_aberta(page) -> bool:
+    indicador = page.locator(
+        "h1:visible, h2:visible, h3:visible, span:visible, div:visible, a:visible, "
+        ".ui-panel-title:visible, .ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible"
+    ).filter(
+        has_text=re.compile(r"Altera[çc][ãa]o\s+de\s+Participante|^\s*Endere[çc]os?\s*$", re.IGNORECASE)
+    ).first
+    try:
+        return bool(indicador.count() and indicador.is_visible())
+    except Exception:
+        return False
+
+
 def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, controller: ExecutionController):
     controller.checkpoint()
+    _garantir_pagina_saudavel(page)
+
     cnpj_fmt = formatar_cnpj_pontuado(participante.documento_limpo or participante.documento)
     cod_alvo = limpar_codigo(participante.codigo)
     controller.log(f"  → Pesquisando CNPJ {cnpj_fmt} (código alvo: {cod_alvo})...", "info")
@@ -522,77 +642,104 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
     btn_consultar = page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first
     btn_consultar.wait_for(state="visible", timeout=10000)
     btn_consultar.click()
-    aguardar_rede(page, 10000)
-    time.sleep(0.6)
+    _aguardar_primefaces_livre(page, 10000)
+    _garantir_pagina_saudavel(page)
+    time.sleep(0.4)
     _emitir_tela(page, controller)
 
-    tabela = page.locator(".ui-datatable:visible, table:has(tbody.ui-datatable-data):visible").first
-    linhas = tabela.locator("tbody.ui-datatable-data tr:visible")
-    linhas.first.wait_for(state="visible", timeout=15000)
-
-    total = linhas.count()
-    linha_alvo = None
-    for i in range(total):
-        linha = linhas.nth(i)
-        texto_linha = normalizar_texto(linha.inner_text())
-        if "nenhum registro" in texto_linha:
-            continue
-        primeira_col = limpar_codigo(linha.locator("td").first.inner_text().strip())
-        if primeira_col == cod_alvo:
-            linha_alvo = linha
-            break
-
+    tabela, linha_alvo, total = _localizar_linha_participante_por_codigo(page, cod_alvo)
     if linha_alvo is None:
+        _garantir_pagina_saudavel(page)
         raise RuntimeError(
             f"Participante código '{cod_alvo}' não encontrado para o CNPJ {cnpj_fmt} ({total} linha(s) retornada(s))."
         )
 
     controller.log(f"  → Código {cod_alvo} localizado na tabela. Abrindo edição...", "info")
     _clicar_lapis_editar_linha(linha_alvo, tabela)
-    aguardar_rede(page, 12000)
-    time.sleep(0.8)
+
+    reclicou = False
+    limite = time.time() + 14.0
+    inicio = time.time()
+    while time.time() < limite:
+        controller.checkpoint()
+        _garantir_pagina_saudavel(page)
+        if esta_na_tela_login(page):
+            raise RuntimeError("Sessão expirada ao abrir edição do participante.")
+        if _edicao_participante_aberta(page):
+            _aguardar_primefaces_livre(page, 4000)
+            _emitir_tela(page, controller)
+            return
+
+        # Se após ~3.5s ainda estiver na tela de consulta, o clique no lápis foi engolido pelo AJAX
+        if not reclicou and (time.time() - inicio) >= 3.5 and _ja_esta_na_tela_consulta(page):
+            reclicou = True
+            _aguardar_primefaces_livre(page, 3000)
+            if _edicao_participante_aberta(page):
+                break
+            controller.log("  ↻ Clique no lápis não abriu a edição ainda; clicando novamente...", "info")
+            tabela2, linha2, _ = _localizar_linha_participante_por_codigo(page, cod_alvo)
+            if linha2 is not None:
+                _clicar_lapis_editar_linha(linha2, tabela2)
+        time.sleep(0.35)
+
+    _garantir_pagina_saudavel(page)
+    if not _edicao_participante_aberta(page):
+        raise RuntimeError(f"Tela de edição do participante {cod_alvo} não abriu após clicar no lápis.")
     _emitir_tela(page, controller)
 
-    indicador_edicao = page.locator(
-        "h1:visible, h2:visible, h3:visible, span:visible, div:visible, a:visible, "
-        ".ui-panel-title:visible, .ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible"
-    ).filter(
-        has_text=re.compile(r"Altera[çc][ãa]o\s+de\s+Participante|^\s*Endere[çc]os?\s*$", re.IGNORECASE)
+
+def _botao_alterar_endereco_visivel(page) -> bool:
+    """
+    Confirma se o formulário da seção Endereços já saiu de 'Inserir' e carregou
+    os dados da linha selecionada com o botão 'Alterar' abaixo de 'Referência'.
+    """
+    escopo = _container_enderecos(page)
+    lbl_ref = escopo.locator("label:visible, span:visible").filter(
+        has_text=re.compile(r"^\s*Refer[êe]ncia\s*:?\s*$", re.IGNORECASE)
     ).first
-    indicador_edicao.wait_for(state="visible", timeout=20000)
-    _emitir_tela(page, controller)
+    try:
+        if lbl_ref.count() and lbl_ref.is_visible():
+            bb_ref = lbl_ref.bounding_box()
+            candidato = lbl_ref.locator(
+                "xpath=following::button[contains(normalize-space(.), 'Alterar')][1]"
+            ).first
+            if candidato.count() and candidato.is_visible():
+                bb_btn = candidato.bounding_box()
+                if bb_ref and bb_btn and bb_btn["y"] >= bb_ref["y"] - 25:
+                    return True
+    except Exception:
+        pass
+
+    if escopo is not page:
+        try:
+            btns = escopo.locator("button:visible").filter(
+                has_text=re.compile(r"^\s*Alterar\s*$", re.IGNORECASE)
+            )
+            if btns.count() and btns.last.is_visible():
+                return True
+        except Exception:
+            pass
+    return False
 
 
-def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController):
-    controller.checkpoint()
-    controller.log("  → Expandindo seção 'Endereços'...", "info")
+def _aguardar_modo_alterar_endereco(page, timeout_s: float = 5.0) -> bool:
+    limite = time.time() + timeout_s
+    while time.time() < limite:
+        _garantir_pagina_saudavel(page)
+        if _botao_alterar_endereco_visivel(page):
+            return True
+        time.sleep(0.25)
+    return _botao_alterar_endereco_visivel(page)
 
-    cabecalho = page.locator(
-        ".ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible, h3:visible"
-    ).filter(has_text=re.compile(r"^\s*Endere[çc]os?\s*$", re.IGNORECASE)).first
-    cabecalho.wait_for(state="visible", timeout=20000)
-    cabecalho.scroll_into_view_if_needed()
 
-    aria_exp = (cabecalho.get_attribute("aria-expanded") or "").lower()
-    classes = (cabecalho.get_attribute("class") or "").lower()
-    if aria_exp == "false" or ("ui-accordion-header" in classes and "ui-state-active" not in classes):
-        cabecalho.click()
-        aguardar_rede(page, 6000)
-        time.sleep(0.6)
-    elif "ui-tabs" in classes or cabecalho.evaluate("el => el.tagName === 'A'"):
-        cabecalho.click()
-        aguardar_rede(page, 6000)
-        time.sleep(0.6)
-
-    _emitir_tela(page, controller)
-
+def _selecionar_linha_principal_enderecos(page):
     tabela_end = page.locator(
         ".ui-accordion-content:visible .ui-datatable:visible, "
         ".ui-tabs-panel:visible .ui-datatable:visible, "
         ".ui-datatable:visible:has-text('Tipo Endere'), "
         "table:visible:has-text('Tipo Endere')"
     ).first
-    tabela_end.wait_for(state="visible", timeout=20000)
+    tabela_end.wait_for(state="visible", timeout=15000)
     tabela_end.scroll_into_view_if_needed()
 
     linhas_end = tabela_end.locator("tbody.ui-datatable-data tr:visible, tbody tr:visible")
@@ -609,18 +756,75 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
 
     if linha_principal is None:
         linha_principal = linhas_end.first
+    return tabela_end, linha_principal
+
+
+def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController):
+    controller.checkpoint()
+    _garantir_pagina_saudavel(page)
+    controller.log("  → Expandindo seção 'Endereços'...", "info")
+
+    cabecalho = page.locator(
+        ".ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible, h3:visible"
+    ).filter(has_text=re.compile(r"^\s*Endere[çc]os?\s*$", re.IGNORECASE)).first
+    cabecalho.wait_for(state="visible", timeout=15000)
+    cabecalho.scroll_into_view_if_needed()
+
+    aria_exp = (cabecalho.get_attribute("aria-expanded") or "").lower()
+    classes = (cabecalho.get_attribute("class") or "").lower()
+    precisa_clicar = (
+        aria_exp == "false"
+        or ("ui-accordion-header" in classes and "ui-state-active" not in classes)
+        or "ui-tabs" in classes
+        or cabecalho.evaluate("el => el.tagName === 'A'")
+    )
+    if precisa_clicar:
+        cabecalho.click()
+        _aguardar_primefaces_livre(page, 5000)
+        time.sleep(0.45)
+
+    # Verifica se a tabela interna realmente apareceu; se não, tenta clicar mais uma vez
+    tabela_probe = page.locator(
+        ".ui-accordion-content:visible .ui-datatable:visible, "
+        ".ui-tabs-panel:visible .ui-datatable:visible, "
+        ".ui-datatable:visible:has-text('Tipo Endere'), "
+        "table:visible:has-text('Tipo Endere')"
+    ).first
+    try:
+        tabela_probe.wait_for(state="visible", timeout=4000)
+    except Exception:
+        _garantir_pagina_saudavel(page)
+        try:
+            cabecalho.click(force=True)
+            _aguardar_primefaces_livre(page, 5000)
+            time.sleep(0.5)
+        except Exception:
+            pass
+
+    _emitir_tela(page, controller)
+    tabela_end, linha_principal = _selecionar_linha_principal_enderecos(page)
 
     controller.log("  → Clicando no lápis Editar do endereço na tabela interna...", "info")
     _clicar_lapis_editar_linha(linha_principal, tabela_end)
-    aguardar_rede(page, 6000)
-    time.sleep(0.7)
-    _emitir_tela(page, controller)
+    _aguardar_primefaces_livre(page, 6000)
 
-    # Aguarda a seção Endereços e o bloco de campos (com Referência / CEP / Alterar) estarem completamente expandidos
-    escopo = _container_enderecos(page)
-    escopo.locator("label:visible, span:visible").filter(
-        has_text=re.compile(r"^\s*(?:CEP|Endere[çc]o|Refer[êe]ncia)\s*\*?\s*:?\s*$", re.IGNORECASE)
-    ).first.wait_for(state="visible", timeout=15000)
+    # Garante que o formulário de Endereço saiu do modo 'Inserir' para o modo 'Alterar' (dados carregados)
+    if not _aguardar_modo_alterar_endereco(page, timeout_s=4.5):
+        controller.log(
+            "  ↻ Formulário de Endereços ainda em 'Inserir'; clicando novamente no lápis Editar...",
+            "info",
+        )
+        tabela_end2, linha_principal2 = _selecionar_linha_principal_enderecos(page)
+        _clicar_lapis_editar_linha(linha_principal2, tabela_end2)
+        _aguardar_primefaces_livre(page, 6000)
+        if not _aguardar_modo_alterar_endereco(page, timeout_s=8.0):
+            _garantir_pagina_saudavel(page)
+            raise RuntimeError(
+                "Formulário da seção Endereços não carregou os dados da linha (permaneceu em 'Inserir')."
+            )
+
+    _aguardar_primefaces_livre(page, 2500)
+    time.sleep(0.35)
     _emitir_tela(page, controller)
 
 
@@ -668,38 +872,181 @@ def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 
     return campo
 
 
+_CACHE_MUNICIPIOS_IBGE: dict[str, str] = {}
+
+_ACENTOS_PALAVRAS_MUNICIPIO: dict[str, str] = {
+    "SAO": "São",
+    "JOAO": "João",
+    "BARAO": "Barão",
+    "CONCEICAO": "Conceição",
+    "RIBEIRAO": "Ribeirão",
+    "CAPITAO": "Capitão",
+    "TUBARAO": "Tubarão",
+    "MARANHAO": "Maranhão",
+    "SERTAO": "Sertão",
+    "ESTACAO": "Estação",
+    "UNIAO": "União",
+    "SEBASTIAO": "Sebastião",
+    "CRISTOVAO": "Cristóvão",
+    "SIMAO": "Simão",
+    "JOSE": "José",
+    "ANTONIO": "Antônio",
+    "ANDRE": "André",
+    "INES": "Inês",
+    "GUAPORE": "Guaporé",
+    "CHAPECO": "Chapecó",
+    "FLORIANOPOLIS": "Florianópolis",
+    "BRASILIA": "Brasília",
+    "GOIANIA": "Goiânia",
+    "BELEM": "Belém",
+    "NITEROI": "Niterói",
+    "VITORIA": "Vitória",
+    "GLORIA": "Glória",
+    "PARAISO": "Paraíso",
+    "IGUACU": "Iguaçu",
+    "CACAPAVA": "Caçapava",
+    "JULIO": "Júlio",
+    "GETULIO": "Getúlio",
+    "MARIO": "Mário",
+    "AGUAS": "Águas",
+    "AGUA": "Água",
+    "NAZARE": "Nazaré",
+    "NEROPOLIS": "Nerópolis",
+    "IBIRUBA": "Ibirubá",
+    "CUIABA": "Cuiabá",
+    "MACAPA": "Macapá",
+    "MACEIO": "Maceió",
+    "GRAVATAI": "Gravataí",
+    "GUAIBA": "Guaíba",
+    "BAGE": "Bagé",
+    "ITAJAI": "Itajaí",
+    "JARAGUA": "Jaraguá",
+    "TAUBATE": "Taubaté",
+    "RONDONOPOLIS": "Rondonópolis",
+    "VARZEA": "Várzea",
+    "UBERLANDIA": "Uberlândia",
+    "MARINGA": "Maringá",
+    "CAMACARI": "Camaçari",
+    "JUNDIAI": "Jundiaí",
+    "MARILIA": "Marília",
+    "TUPA": "Tupã",
+    "ARACATUBA": "Araçatuba",
+    "SUMARE": "Sumaré",
+    "VIAMAO": "Viamão",
+    "TRAMANDAI": "Tramandaí",
+    "CAPAO": "Capão",
+    "OSORIO": "Osório",
+    "VERANOPOLIS": "Veranópolis",
+    "GONCALVES": "Gonçalves",
+    "CORREA": "Corrêa",
+    "IJUI": "Ijuí",
+    "ANGELO": "Ângelo",
+}
+
+
+def _restaurar_acentos_municipio(municipio: str) -> str:
+    palavras = re.split(r"\s+", normalizar_maiusculo(municipio))
+    preps = {"DE", "DA", "DO", "DOS", "DAS", "E"}
+    saida = []
+    for idx, p in enumerate(palavras):
+        if not p:
+            continue
+        if p in _ACENTOS_PALAVRAS_MUNICIPIO:
+            saida.append(_ACENTOS_PALAVRAS_MUNICIPIO[p])
+        elif idx > 0 and p in preps:
+            saida.append(p.lower())
+        else:
+            saida.append(p.capitalize())
+    return " ".join(saida)
+
+
+def _obter_nome_municipio_ibge(codigo_ibge: str, municipio_fallback: str) -> str:
+    ibge = re.sub(r"\D", "", str(codigo_ibge or ""))
+    if len(ibge) == 7:
+        if ibge in _CACHE_MUNICIPIOS_IBGE:
+            return _CACHE_MUNICIPIOS_IBGE[ibge]
+        try:
+            resp = requests.get(
+                f"https://servicodados.ibge.gov.br/api/v1/localidades/municipios/{ibge}",
+                timeout=5,
+            )
+            if resp.status_code == 200:
+                dados = resp.json()
+                nome = str(dados.get("nome") or "").strip()
+                if nome:
+                    _CACHE_MUNICIPIOS_IBGE[ibge] = nome
+                    return nome
+        except Exception:
+            pass
+    return _restaurar_acentos_municipio(municipio_fallback)
+
+
 def _termos_busca_cidade(municipio: str, codigo_ibge: str = "") -> list[str]:
     """
-    Monta termos de busca para o autocomplete de Cidade* no InfoVia:
-      1. Nome completo normalizado do município (ex: 'SAO PAULO', 'PASSO FUNDO')
-      2. Código IBGE (ex: '4301701'), se disponível
-      3. Maior palavra sem acento do município (ex: 'COTEGIPE')
-      4. Primeiras 4 letras sem acento (ex: 'BARA')
+    Monta termos de busca para o autocomplete de Cidade* no InfoVia (priorizando o nome
+    oficial acentuado via IBGE, pois o ERP diferencia 'São' de 'SAO' e faz busca por prefixo):
+      1. Nome oficial IBGE com acentuação (ex: 'São Paulo', 'São Leopoldo')
+      2. Restauração local de acentos (ex: 'São Paulo')
+      3. Nome sem acento (ex: 'PASSO FUNDO')
+      4. Código IBGE (ex: '3550308')
+      5. Maior palavra não-genérica (ex: 'COTEGIPE', 'LEOPOLDO')
+      6. Prefixo com e sem acento
     """
-    termos = []
+    termos: list[str] = []
+
+    def add(t: str):
+        t = str(t or "").strip()
+        if len(t) >= 3 and t not in termos:
+            termos.append(t)
+
+    nome_ibge = _obter_nome_municipio_ibge(codigo_ibge, municipio)
+    add(nome_ibge)
+    add(_restaurar_acentos_municipio(municipio))
+
     mun_upper = normalizar_maiusculo(municipio)
-    if mun_upper and len(mun_upper) >= 3:
-        termos.append(mun_upper)
+    add(mun_upper)
 
     ibge = re.sub(r"\D", "", str(codigo_ibge or ""))
-    if len(ibge) >= 6 and ibge not in termos:
-        termos.append(ibge)
+    if len(ibge) >= 6:
+        add(ibge)
 
     stopwords = {"DE", "DA", "DO", "DOS", "DAS", "E", "SAO", "SANTA", "SANTO"}
     palavras = [p for p in re.split(r"\s+", mun_upper) if len(p) >= 4 and p not in stopwords]
     if not palavras:
         palavras = [p for p in re.split(r"\s+", mun_upper) if len(p) >= 4]
     if palavras:
-        maior = max(palavras, key=len)
-        if maior not in termos:
-            termos.append(maior)
+        add(max(palavras, key=len))
 
-    if len(mun_upper) >= 4:
-        pref4 = mun_upper[:4]
-        if pref4 not in termos:
-            termos.append(pref4)
+    if nome_ibge:
+        palavras_ac = [p for p in nome_ibge.split() if len(p) >= 3]
+        if len(palavras_ac) >= 2:
+            add(f"{palavras_ac[0]} {palavras_ac[1][:3]}")
 
     return termos
+
+
+def _digitar_termo_autocomplete(campo, termo: str):
+    campo.scroll_into_view_if_needed()
+    campo.click()
+    campo.press("Control+A")
+    campo.press("Backspace")
+    time.sleep(0.15)
+    campo.fill("")
+    campo.press_sequentially(termo, delay=35)
+    try:
+        atual = (campo.input_value() or "").strip()
+    except Exception:
+        atual = ""
+    if atual != termo:
+        campo.fill(termo)
+        try:
+            campo.dispatch_event("input")
+        except Exception:
+            pass
+    try:
+        campo.dispatch_event("keyup")
+    except Exception:
+        pass
 
 
 def _preencher_cidade_autocomplete(
@@ -712,7 +1059,7 @@ def _preencher_cidade_autocomplete(
 ):
     """
     Preenche o campo Cidade* que usa PrimeFaces Autocomplete com código IBGE
-    (ex: 'Barão de Cotegipe - RS - 4301701'), normalizando acentos e maiúsculas
+    (ex: 'São Paulo - SP - 3550308'), normalizando acentos e maiúsculas
     para comparar contra os dados da Receita Federal.
     """
     campo = _campo_por_rotulo_no_escopo(escopo, ["Cidade", "Município", "Municipio"])
@@ -731,21 +1078,33 @@ def _preencher_cidade_autocomplete(
 
     for termo in _termos_busca_cidade(municipio, codigo_ibge):
         controller.checkpoint()
+        _garantir_pagina_saudavel(page)
         controller.log(f"  → Buscando Cidade* no autocomplete: '{termo}'", "info")
-        campo.scroll_into_view_if_needed()
-        campo.click()
-        campo.press("Control+A")
-        campo.press("Backspace")
-        time.sleep(0.15)
-        campo.fill("")
-        campo.press_sequentially(termo, delay=35)
-        aguardar_rede(page, 4000)
-        time.sleep(0.6)
+        _digitar_termo_autocomplete(campo, termo)
+        _aguardar_primefaces_livre(page, 4500)
+        _garantir_pagina_saudavel(page)
+        time.sleep(0.55)
         _emitir_tela(page, controller)
 
+        painel_visivel = False
         try:
-            painel.first.wait_for(state="visible", timeout=4000)
+            painel.first.wait_for(state="visible", timeout=3500)
+            painel_visivel = True
         except Exception:
+            _garantir_pagina_saudavel(page)
+            if len(termo) >= 4:
+                try:
+                    campo.click()
+                    campo.press("Backspace")
+                    time.sleep(0.12)
+                    campo.press_sequentially(termo[-1], delay=60)
+                    _aguardar_primefaces_livre(page, 3500)
+                    painel.first.wait_for(state="visible", timeout=2500)
+                    painel_visivel = True
+                except Exception:
+                    painel_visivel = False
+
+        if not painel_visivel:
             continue
 
         textos = painel.all_inner_texts()
@@ -792,11 +1151,12 @@ def _preencher_cidade_autocomplete(
             selecionada = textos[escolhido].strip()
             controller.log(f"    Cidade selecionada: {selecionada}", "info")
             painel.nth(escolhido).click()
-            aguardar_rede(page, 2500)
+            _aguardar_primefaces_livre(page, 3000)
             time.sleep(0.4)
             _emitir_tela(page, controller)
             return
 
+    _garantir_pagina_saudavel(page)
     raise RuntimeError(f"Cidade '{municipio} - {uf}' (IBGE {ibge_limpo or 'N/A'}) não encontrada no autocomplete.")
 
 
@@ -871,8 +1231,9 @@ def preencher_endereco_e_salvar_duas_etapas(
     if tem_valor(cep_fmt) and not ceps_equivalentes(cep_tela, cep_fmt):
         controller.log(f"  → Alterando CEP*: '{cep_tela or 'vazio'}' → '{cep_fmt}'", "info")
         _preencher_texto_campo(escopo, ["CEP"], cep_fmt, delay=30, tab_apos=True)
-        aguardar_rede(page, 4000)
-        time.sleep(0.8)
+        _aguardar_primefaces_livre(page, 6000)
+        _garantir_pagina_saudavel(page)
+        time.sleep(1.0)
         _emitir_tela(page, controller)
         houve_alteracao = True
     else:
@@ -1058,19 +1419,25 @@ def recuperar_sessao_infovia(
     usuario: str,
     senha: str,
     controller: ExecutionController,
+    motivo_erro: str = "",
 ):
     """
     Recupera o InfoVia ERP quando a tela trava, cai a sessão ou ocorre 403/timeout:
       1. Tenta reabrir https://web.infoviasistemas.com.br/ na aba atual, refazer login se
          necessário e navegar até Consulta de Participantes.
-      2. Se a aba atual estiver travada/fechada, recria um contexto limpo no navegador
-         em segundo plano e reconecta do zero em https://web.infoviasistemas.com.br/.
+      2. Se a aba atual estiver travada/fechada ou persistir erro/403, recria um contexto
+         limpo no navegador em segundo plano e reconecta do zero em https://web.infoviasistemas.com.br/.
     """
     controller.checkpoint()
+    eh_403 = "403" in str(motivo_erro or "") or (
+        _verificar_pagina_erro_http(page) or ""
+    ).startswith("HTTP 403")
     controller.log(
         f"🔄 Tela do InfoVia ERP sem resposta — reabrindo {URL_RAIZ}...",
         "warning",
     )
+    if eh_403:
+        time.sleep(1.5)
 
     for tentativa in (1, 2):
         controller.checkpoint()
@@ -1085,10 +1452,13 @@ def recuperar_sessao_infovia(
             except Exception:
                 pass
             context, page = _criar_contexto_e_pagina(browser)
+            if eh_403:
+                time.sleep(1.2)
 
         try:
             page.goto(URL_RAIZ, wait_until="domcontentloaded", timeout=25000)
             aguardar_rede(page, 10000)
+            _garantir_pagina_saudavel(page)
             time.sleep(0.8)
             _emitir_tela(page, controller)
 
@@ -1208,14 +1578,25 @@ def executar_atualizacao_enderecos_erp(
                     except Exception as e:
                         erro_final = e
                         motivo_tmp = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
-                        if tentativa_item == 1:
+                        pagina_ruim = _pagina_com_erro_ou_travada(page)
+                        erro_dados = (not pagina_ruim) and (
+                            "não encontrada no autocomplete" in motivo_tmp.lower()
+                            or "não encontrado para o cnpj" in motivo_tmp.lower()
+                        )
+                        if tentativa_item == 1 and not erro_dados:
                             controller.log(
                                 f"  ⚠ Falha no participante {part.codigo} ({motivo_tmp}). "
                                 f"Recuperando {URL_RAIZ} para tentar novamente...",
                                 "warning",
                             )
                             context, page, recuperou = recuperar_sessao_infovia(
-                                browser, context, page, usuario, senha, controller
+                                browser,
+                                context,
+                                page,
+                                usuario,
+                                senha,
+                                controller,
+                                motivo_erro=motivo_tmp,
                             )
                             na_tela_consulta = recuperou
                             if not recuperou:
