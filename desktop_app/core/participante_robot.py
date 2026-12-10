@@ -6,6 +6,15 @@ import pandas as pd
 from playwright.sync_api import sync_playwright
 
 from config import MAX_ERROS_SEGUIDOS, get_screenshots_dir
+from core.address_normalizer import (
+    bairros_equivalentes,
+    ceps_equivalentes,
+    complementos_equivalentes,
+    logradouros_equivalentes,
+    municipios_equivalentes,
+    normalizar_numero_comparacao,
+    numeros_equivalentes,
+)
 from core.erp_selectors import (
     aguardar_rede,
     verificar_alertas_erro_erp,
@@ -793,10 +802,7 @@ def _norm_texto_campo(valor: str) -> str:
 
 
 def _norm_numero_campo(valor: str) -> str:
-    v = _norm_texto_campo(valor)
-    if v in ("S N", "SN", "SEM NUMERO", ""):
-        return "SN"
-    return v.lstrip("0") or "0"
+    return normalizar_numero_comparacao(valor).upper()
 
 
 def _norm_cep_campo(valor: str) -> str:
@@ -824,7 +830,7 @@ def _cidade_tela_confere(
     mun_tela = partes[0] if partes else tela_norm
     uf_tela = partes[1] if len(partes) >= 2 and len(partes[1]) == 2 else ""
 
-    if _norm_texto_campo(mun_tela) == _norm_texto_campo(municipio_rec):
+    if municipios_equivalentes(mun_tela, municipio_rec):
         if not uf_norm or not uf_tela or uf_tela == uf_norm:
             return True
 
@@ -847,7 +853,7 @@ def preencher_endereco_e_salvar_duas_etapas(
     cep_fmt = formatar_cep(rec.cep)
 
     # 2. Altera CEP* primeiro apenas se divergir ou estiver vazio
-    if tem_valor(cep_fmt) and _norm_cep_campo(cep_tela) != _norm_cep_campo(cep_fmt):
+    if tem_valor(cep_fmt) and not ceps_equivalentes(cep_tela, cep_fmt):
         controller.log(f"  → Alterando CEP*: '{cep_tela or 'vazio'}' → '{cep_fmt}'", "info")
         _preencher_texto_campo(escopo, ["CEP"], cep_fmt, delay=30, tab_apos=True)
         aguardar_rede(page, 4000)
@@ -865,14 +871,14 @@ def preencher_endereco_e_salvar_duas_etapas(
     bairro_tela = _ler_valor_campo(escopo, ["Bairro"])
     cid_tela = _ler_valor_campo(escopo, ["Cidade", "Município", "Municipio"])
 
-    if tem_valor(rec.logradouro) and _norm_texto_campo(end_tela) != _norm_texto_campo(rec.logradouro):
+    if tem_valor(rec.logradouro) and not logradouros_equivalentes(end_tela, rec.logradouro):
         controller.log(f"  → Alterando Endereço*: '{end_tela or 'vazio'}' → '{rec.logradouro}'", "info")
         _preencher_texto_campo(escopo, ["Endereço", "Endereco", "Logradouro"], rec.logradouro)
         houve_alteracao = True
     else:
         controller.log(f"  ✓ Endereço* já confere na tela ({end_tela or 'vazio'}) — mantido.", "info")
 
-    if tem_valor(rec.numero) and _norm_numero_campo(num_tela) != _norm_numero_campo(rec.numero):
+    if tem_valor(rec.numero) and not numeros_equivalentes(num_tela, rec.numero):
         controller.log(f"  → Alterando Número*: '{num_tela or 'vazio'}' → '{rec.numero}'", "info")
         _preencher_texto_campo(escopo, ["Número", "Numero", "N°", "Nº"], rec.numero)
         houve_alteracao = True
@@ -880,7 +886,7 @@ def preencher_endereco_e_salvar_duas_etapas(
         controller.log(f"  ✓ Número* já confere na tela ({num_tela or 'vazio'}) — mantido.", "info")
 
     if campo_comp_existe:
-        if _norm_texto_campo(comp_tela) != _norm_texto_campo(rec.complemento):
+        if not complementos_equivalentes(comp_tela, rec.complemento):
             controller.log(
                 f"  → Alterando Complemento: '{comp_tela or 'vazio'}' → '{rec.complemento or '(vazio)'}'",
                 "info",
@@ -890,7 +896,7 @@ def preencher_endereco_e_salvar_duas_etapas(
         else:
             controller.log("  ✓ Complemento já confere na tela — mantido.", "info")
 
-    if tem_valor(rec.bairro) and _norm_texto_campo(bairro_tela) != _norm_texto_campo(rec.bairro):
+    if tem_valor(rec.bairro) and not bairros_equivalentes(bairro_tela, rec.bairro):
         controller.log(f"  → Alterando Bairro*: '{bairro_tela or 'vazio'}' → '{rec.bairro}'", "info")
         _preencher_texto_campo(escopo, ["Bairro"], rec.bairro)
         houve_alteracao = True

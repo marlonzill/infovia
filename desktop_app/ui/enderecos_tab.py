@@ -46,14 +46,14 @@ class EnderecosWorkspace(ctk.CTkFrame):
         card_top.grid_columnconfigure(0, weight=1)
 
         row_arq = ctk.CTkFrame(card_top, fg_color="transparent")
-        row_arq.grid(row=0, column=0, padx=16, pady=(14, 10), sticky="ew")
+        row_arq.grid(row=0, column=0, padx=16, pady=(14, 8), sticky="ew")
         row_arq.grid_columnconfigure(1, weight=1)
 
         self.btn_pdf = ctk.CTkButton(
             row_arq,
             text="Selecionar PDF (Participantes)",
             height=38,
-            width=210,
+            width=215,
             fg_color=COLORS["bg_subtle"],
             hover_color=COLORS["border"],
             border_width=1,
@@ -62,7 +62,7 @@ class EnderecosWorkspace(ctk.CTkFrame):
             font=FONTS["body_bold"],
             command=self._selecionar_pdf,
         )
-        self.btn_pdf.grid(row=0, column=0, padx=(0, 10))
+        self.btn_pdf.grid(row=0, column=0, padx=(0, 12))
 
         self.lbl_pdf = ctk.CTkLabel(
             row_arq,
@@ -73,66 +73,27 @@ class EnderecosWorkspace(ctk.CTkFrame):
         )
         self.lbl_pdf.grid(row=0, column=1, sticky="ew")
 
-        acoes = ctk.CTkFrame(row_arq, fg_color="transparent")
-        acoes.grid(row=0, column=2, sticky="e")
-
-        self.btn_consultar = ctk.CTkButton(
-            acoes,
-            text="1. Consultar Receita",
-            height=38,
-            width=150,
-            fg_color=COLORS["accent"],
-            hover_color=COLORS["accent_hover"],
-            font=FONTS["body_bold"],
-            state="disabled",
-            command=self._iniciar_consulta_receita,
-        )
-        self.btn_consultar.pack(side="left", padx=(0, 6))
-
-        self.btn_atualizar_erp = ctk.CTkButton(
-            acoes,
-            text="2. Atualizar no InfoVia",
-            height=38,
-            width=165,
-            fg_color=COLORS["success"],
-            hover_color=COLORS["success_hover"],
-            font=FONTS["body_bold"],
-            state="disabled",
-            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=False),
-        )
-        self.btn_atualizar_erp.pack(side="left", padx=(0, 6))
-
-        self.btn_reprocessar_erros = ctk.CTkButton(
-            acoes,
-            text="Reprocessar Erros (0)",
-            height=38,
-            width=165,
-            fg_color=COLORS["warning"],
-            hover_color=COLORS["warning_hover"],
-            font=FONTS["body_bold"],
-            state="disabled",
-            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=True),
-        )
-        self.btn_reprocessar_erros.pack(side="left", padx=(0, 6))
+        controles_exec = ctk.CTkFrame(row_arq, fg_color="transparent")
+        controles_exec.grid(row=0, column=2, sticky="e")
 
         self.btn_pausar = ctk.CTkButton(
-            acoes,
+            controles_exec,
             text="Pausar",
             height=38,
-            width=82,
+            width=92,
             fg_color=COLORS["warning"],
             hover_color=COLORS["warning_hover"],
             font=FONTS["body_bold"],
             state="disabled",
             command=self._alternar_pausa,
         )
-        self.btn_pausar.pack(side="left", padx=(0, 6))
+        self.btn_pausar.pack(side="left", padx=(0, 8))
 
         self.btn_cancelar = ctk.CTkButton(
-            acoes,
+            controles_exec,
             text="Cancelar",
             height=38,
-            width=88,
+            width=96,
             fg_color=COLORS["danger"],
             hover_color=COLORS["danger_hover"],
             font=FONTS["body_bold"],
@@ -141,9 +102,52 @@ class EnderecosWorkspace(ctk.CTkFrame):
         )
         self.btn_cancelar.pack(side="left")
 
+        # Linha 2: Fluxo em etapas claras
+        row_etapas = ctk.CTkFrame(card_top, fg_color="transparent")
+        row_etapas.grid(row=1, column=0, padx=16, pady=(0, 10), sticky="ew")
+
+        self.btn_consultar = ctk.CTkButton(
+            row_etapas,
+            text="1. Consultar Receita Federal",
+            height=36,
+            width=205,
+            fg_color=COLORS["accent"],
+            hover_color=COLORS["accent_hover"],
+            font=FONTS["body_bold"],
+            state="disabled",
+            command=self._iniciar_consulta_receita,
+        )
+        self.btn_consultar.pack(side="left", padx=(0, 8))
+
+        self.btn_atualizar_erp = ctk.CTkButton(
+            row_etapas,
+            text="2. Atualizar Divergentes no InfoVia",
+            height=36,
+            width=235,
+            fg_color=COLORS["success"],
+            hover_color=COLORS["success_hover"],
+            font=FONTS["body_bold"],
+            state="disabled",
+            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=False),
+        )
+        self.btn_atualizar_erp.pack(side="left", padx=(0, 8))
+
+        self.btn_reprocessar_erros = ctk.CTkButton(
+            row_etapas,
+            text="Reprocessar Erros (0)",
+            height=36,
+            width=170,
+            fg_color=COLORS["warning"],
+            hover_color=COLORS["warning_hover"],
+            font=FONTS["body_bold"],
+            state="disabled",
+            command=lambda: self._iniciar_atualizacao_erp(apenas_erros=True),
+        )
+        self.btn_reprocessar_erros.pack(side="left")
+
         # Barra de Progresso
         row_prog = ctk.CTkFrame(card_top, fg_color="transparent")
-        row_prog.grid(row=1, column=0, padx=16, pady=(0, 14), sticky="ew")
+        row_prog.grid(row=2, column=0, padx=16, pady=(0, 14), sticky="ew")
         row_prog.grid_columnconfigure(0, weight=1)
 
         info = ctk.CTkFrame(row_prog, fg_color="transparent")

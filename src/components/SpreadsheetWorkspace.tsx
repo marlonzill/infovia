@@ -1,10 +1,19 @@
 import { useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileSpreadsheet, Pause, Play, Square, Upload } from 'lucide-react';
-import type { OperationMode, ValidationResult } from '../types/app';
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  Pause,
+  Play,
+  Square,
+  Upload,
+} from 'lucide-react';
+import type { ValidationResult } from '../types/app';
 import { parseAndValidateSpreadsheet } from '../utils/excelValidator';
 
 interface SpreadsheetWorkspaceProps {
-  mode: OperationMode;
+  mode: 'cadastro' | 'alteracao';
   usuario: string;
 }
 
@@ -17,6 +26,13 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
   const [simIndex, setSimIndex] = useState(0);
   const [simLogs, setSimLogs] = useState<string[]>([]);
   const timerRef = useRef<number | null>(null);
+
+  const isCadastro = mode === 'cadastro';
+  const templateHref = isCadastro ? '/api/template/cadastro' : '/api/template/alteracao';
+  const templateDownload = isCadastro
+    ? 'modelo_contratos_aba_unica.xlsx'
+    : 'modelo_alteracoes_aba_unica.xlsx';
+  const templateLabel = isCadastro ? 'Modelo — Cadastro (.xlsx)' : 'Modelo — Alteração (.xlsx)';
 
   const handleFile = async (file: File) => {
     setFileName(file.name);
@@ -39,7 +55,7 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
     setSimState('running');
     setSimIndex(0);
     setSimLogs([
-      `Simulação de fluxo iniciada (${mode === 'cadastro' ? 'Cadastro' : 'Alteração'})`,
+      `Simulação de fluxo iniciada (${isCadastro ? 'Cadastro de Contratos' : 'Alteração de Contratos'})`,
       `Usuário configurado: ${usuario || 'não informado'}`,
     ]);
 
@@ -50,7 +66,10 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
         if (curr === 'paused') return 'paused';
         if (idx >= total) {
           if (timerRef.current) window.clearInterval(timerRef.current);
-          setSimLogs((prev) => [...prev, 'Simulação concluída. Use o .exe no Windows para executar no ERP InfoVia real.']);
+          setSimLogs((prev) => [
+            ...prev,
+            'Simulação concluída. Use o .exe no Windows para executar no ERP InfoVia real.',
+          ]);
           return 'done';
         }
         const g = validation.groups[idx];
@@ -90,8 +109,8 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
   return (
     <div className="space-y-5">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             <input
               ref={inputRef}
               type="file"
@@ -111,11 +130,27 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
               Selecionar Planilha (.xlsx)
             </button>
             <span className="text-sm text-slate-500 dark:text-slate-400 truncate max-w-xs">
-              {fileName || 'Nenhum arquivo carregado'}
+              {fileName ||
+                (isCadastro
+                  ? 'Nenhuma planilha de cadastro carregada'
+                  : 'Nenhuma planilha de alteração carregada')}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <a
+            href={templateHref}
+            download={templateDownload}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            {templateLabel}
+          </a>
+        </div>
+
+        <div className="h-px bg-slate-100 dark:bg-slate-800" />
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={!validation?.valid || simState === 'running' || simState === 'paused'}
@@ -123,7 +158,7 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
             >
               <Play className="w-4 h-4" />
-              Testar Fluxo da Fila
+              {isCadastro ? 'Testar Cadastro na Fila' : 'Testar Alteração na Fila'}
             </button>
             <button
               type="button"
@@ -144,6 +179,10 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
               Cancelar
             </button>
           </div>
+
+          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            Progresso: {progressPct}%
+          </span>
         </div>
 
         <div className="space-y-1.5">
@@ -155,9 +194,10 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
                   ? 'Execução pausada'
                   : simState === 'done'
                     ? 'Pré-validação da fila finalizada'
-                    : 'Carregue uma planilha Excel em aba única para validar colunas e agrupamento.'}
+                    : isCadastro
+                      ? 'Use o botão "Modelo — Cadastro (.xlsx)" se precisar da estrutura de colunas para novos contratos.'
+                      : 'Use o botão "Modelo — Alteração (.xlsx)" se precisar da estrutura de colunas para alterações.'}
             </span>
-            <span className="font-mono tabular-nums">{progressPct}%</span>
           </div>
           <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
             <div
@@ -205,10 +245,10 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
         <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Fila de Contratos Agrupados
+              {isCadastro ? 'Fila de Novos Contratos' : 'Fila de Alterações de Contratos'}
             </h3>
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {mode === 'cadastro' ? 'Modo Cadastro' : 'Modo Alteração'}
+              {isCadastro ? 'Aba única · Cadastro' : 'Aba única · Alteração'}
             </span>
           </div>
 
@@ -219,7 +259,7 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
                 Nenhuma planilha carregada
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
-                Envie uma planilha .xlsx para conferir o agrupamento por contrato, formatação de datas e valores monetários antes de rodar no aplicativo desktop.
+                Envie a planilha .xlsx ou baixe o arquivo modelo acima para conferir o agrupamento por contrato antes de rodar no aplicativo desktop.
               </p>
             </div>
           ) : (
@@ -233,7 +273,7 @@ export function SpreadsheetWorkspace({ mode, usuario }: SpreadsheetWorkspaceProp
                     <th className="py-2.5 px-3 font-medium">Cliente</th>
                     <th className="py-2.5 px-3 font-medium text-right">Itens</th>
                     <th className="py-2.5 px-4 font-medium text-right">
-                      {mode === 'cadastro' ? 'Mensalidade' : 'Soma'}
+                      {isCadastro ? 'Mensalidade' : 'Soma'}
                     </th>
                   </tr>
                 </thead>

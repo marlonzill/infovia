@@ -1,4 +1,5 @@
 export type OperationMode = 'cadastro' | 'alteracao' | 'enderecos';
+export type AppSection = 'cadastro' | 'alteracao' | 'enderecos' | 'codigo';
 export type ThemeMode = 'dark' | 'light';
 export type BrowserMode = 'oculto' | 'visivel';
 

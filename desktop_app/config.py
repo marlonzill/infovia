@@ -3,8 +3,8 @@ import os
 import sys
 from pathlib import Path
 
-APP_TITLE = "InfoVia Contratos — Automação ERP"
-APP_VERSION = "2.0.0"
+APP_TITLE = "InfoVia Automações"
+APP_VERSION = "2.1.0"
 
 URL_LOGIN = "https://web.infoviasistemas.com.br/sistema/"
 URL_CONTRATO = "https://web.infoviasistemas.com.br/sistema/pages/privado/faturamento/contrato/new"
@@ -33,10 +33,21 @@ EMPRESAS_PADRAO = {
 def get_app_data_dir() -> Path:
     """Retorna pasta persistente para configurações, logs e capturas de erro."""
     if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or str(Path.home())
-        pasta = Path(base) / "InfoViaContratos"
+        base = Path(os.environ.get("APPDATA") or str(Path.home()))
+        pasta = base / "InfoViaAutomacoes"
+        legado = base / "InfoViaContratos"
     else:
-        pasta = Path.home() / ".infovia_contratos"
+        pasta = Path.home() / ".infovia_automacoes"
+        legado = Path.home() / ".infovia_contratos"
+    if not pasta.exists() and legado.exists():
+        pasta.mkdir(parents=True, exist_ok=True)
+        cfg_legado = legado / "config_usuario.json"
+        cfg_novo = pasta / "config_usuario.json"
+        if cfg_legado.exists() and not cfg_novo.exists():
+            try:
+                cfg_novo.write_text(cfg_legado.read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception:
+                pass
     pasta.mkdir(parents=True, exist_ok=True)
     return pasta
 

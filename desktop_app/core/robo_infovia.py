@@ -4,6 +4,17 @@ Permite importar diretamente via `core.robo_infovia` ou pelos módulos específi
 """
 
 from config import URL_LISTA_PARTICIPANTES
+from core.address_normalizer import (
+    bairros_equivalentes,
+    ceps_equivalentes,
+    complementos_equivalentes,
+    logradouros_equivalentes,
+    municipios_equivalentes,
+    normalizar_logradouro_comparacao,
+    normalizar_numero_comparacao,
+    numeros_equivalentes,
+    ufs_equivalentes,
+)
 from core.excel_handler import agrupar_planilha_aba_unica, carregar_e_validar_planilha
 from core.execution_control import ExecutionCancelledError, ExecutionController
 from core.formatters import (
@@ -49,8 +60,11 @@ __all__ = [
     "agrupar_planilha_aba_unica",
     "alterar_contrato",
     "atualizar_endereco_participante",
+    "bairros_equivalentes",
     "carregar_e_validar_planilha",
+    "ceps_equivalentes",
     "comparar_enderecos",
+    "complementos_equivalentes",
     "consultar_cnpj_receita",
     "consultar_lote_receita",
     "executar_atualizacao_enderecos_erp",
@@ -66,8 +80,13 @@ __all__ = [
     "ir_para_lista_contratos",
     "limpar_codigo",
     "login",
+    "logradouros_equivalentes",
+    "municipios_equivalentes",
+    "normalizar_logradouro_comparacao",
     "normalizar_maiusculo",
+    "normalizar_numero_comparacao",
     "normalizar_texto",
+    "numeros_equivalentes",
     "obter_coluna",
     "obter_coluna_flex",
     "parse_moeda",
@@ -76,4 +95,5 @@ __all__ = [
     "preencher_endereco_e_salvar_duas_etapas",
     "retornar_para_consulta_participantes",
     "tem_valor",
+    "ufs_equivalentes",
 ]

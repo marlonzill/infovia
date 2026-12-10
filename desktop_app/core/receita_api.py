@@ -2,6 +2,19 @@ import re
 import time
 import requests
 
+from core.address_normalizer import (
+    bairros_equivalentes,
+    ceps_equivalentes,
+    complementos_equivalentes,
+    logradouros_equivalentes,
+    municipios_equivalentes,
+    normalizar_cep_comparacao,
+    normalizar_complemento_comparacao,
+    normalizar_logradouro_comparacao,
+    normalizar_numero_comparacao,
+    numeros_equivalentes,
+    ufs_equivalentes,
+)
 from core.execution_control import ExecutionController
 from core.formatters import normalizar_texto
 from core.pdf_participantes import (
@@ -23,14 +36,11 @@ def _norm_campo(valor: str) -> str:
 
 
 def _norm_cep(valor: str) -> str:
-    return re.sub(r"\D", "", str(valor or ""))
+    return normalizar_cep_comparacao(valor)
 
 
 def _norm_numero(valor: str) -> str:
-    v = _norm_campo(valor)
-    if v in ("s n", "sn", "sem numero", ""):
-        return "sn"
-    return v.lstrip("0") or "0"
+    return normalizar_numero_comparacao(valor)
 
 
 def _consultar_brasilapi(cnpj: str, session: requests.Session) -> EnderecoInfo:
@@ -105,33 +115,44 @@ def consultar_cnpj_receita(cnpj: str, session: requests.Session) -> EnderecoInfo
 
 
 def comparar_enderecos(pdf_end: EnderecoInfo, rec_end: EnderecoInfo) -> list[str]:
-    """Compara o endereço do PDF com o endereço retornado pela Receita Federal."""
+    """Compara o endereço do PDF com o endereço retornado pela Receita Federal de forma inteligente."""
     divergencias = []
 
-    if _norm_cep(pdf_end.cep) != _norm_cep(rec_end.cep):
+    rec_cep_ok = bool(normalizar_cep_comparacao(rec_end.cep))
+    rec_uf_ok = bool(_norm_campo(rec_end.uf))
+    rec_mun_ok = bool(_norm_campo(rec_end.municipio))
+    rec_bairro_ok = bool(_norm_campo(rec_end.bairro))
+    rec_log_ok = bool(normalizar_logradouro_comparacao(rec_end.logradouro))
+    rec_num_ok = bool(_norm_campo(rec_end.numero))
+    rec_comp_ok = bool(normalizar_complemento_comparacao(rec_end.complemento))
+
+    # Se a Receita omitiu logradouro e número (ex.: dados ocultos de MEI pela LGPD),
+    # evita apontar falsas divergências de campo vazio / complemento vazio.
+    endereco_oculto_lgpd = not rec_log_ok and not rec_num_ok
+
+    if rec_cep_ok and not ceps_equivalentes(pdf_end.cep, rec_end.cep):
         divergencias.append(f"CEP ({pdf_end.cep or 'vazio'} -> {rec_end.cep})")
 
-    if _norm_campo(pdf_end.uf) != _norm_campo(rec_end.uf):
+    if rec_uf_ok and not ufs_equivalentes(pdf_end.uf, rec_end.uf):
         divergencias.append(f"UF ({pdf_end.uf or 'vazio'} -> {rec_end.uf})")
 
-    if _norm_campo(pdf_end.municipio) != _norm_campo(rec_end.municipio):
+    if rec_mun_ok and not municipios_equivalentes(pdf_end.municipio, rec_end.municipio):
         divergencias.append(f"Município ({pdf_end.municipio or 'vazio'} -> {rec_end.municipio})")
 
-    if _norm_campo(pdf_end.bairro) != _norm_campo(rec_end.bairro):
+    if rec_bairro_ok and not bairros_equivalentes(pdf_end.bairro, rec_end.bairro):
         divergencias.append(f"Bairro ({pdf_end.bairro or 'vazio'} -> {rec_end.bairro})")
 
-    if _norm_campo(pdf_end.logradouro) != _norm_campo(rec_end.logradouro):
+    if rec_log_ok and not logradouros_equivalentes(pdf_end.logradouro, rec_end.logradouro):
         divergencias.append(f"Logradouro ({pdf_end.logradouro or 'vazio'} -> {rec_end.logradouro})")
 
-    if _norm_numero(pdf_end.numero) != _norm_numero(rec_end.numero):
+    if rec_num_ok and not numeros_equivalentes(pdf_end.numero, rec_end.numero):
         divergencias.append(f"Número ({pdf_end.numero or 'vazio'} -> {rec_end.numero})")
 
-    if _norm_campo(pdf_end.complemento) != _norm_campo(rec_end.complemento) and (
-        _norm_campo(rec_end.complemento) or _norm_campo(pdf_end.complemento)
-    ):
-        divergencias.append(
-            f"Complemento ({pdf_end.complemento or 'vazio'} -> {rec_end.complemento or 'vazio'})"
-        )
+    if not endereco_oculto_lgpd and not complementos_equivalentes(pdf_end.complemento, rec_end.complemento):
+        if rec_comp_ok or normalizar_complemento_comparacao(pdf_end.complemento):
+            divergencias.append(
+                f"Complemento ({pdf_end.complemento or 'vazio'} -> {rec_end.complemento or 'vazio'})"
+            )
 
     return divergencias
 

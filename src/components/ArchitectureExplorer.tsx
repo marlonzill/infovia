@@ -40,12 +40,12 @@ export function ArchitectureExplorer() {
               Empacotamento para Executável Único Windows (.exe)
             </h3>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Extraia o ZIP no Windows e dê um duplo clique em <span className="font-mono text-slate-800 dark:text-slate-200">Empacotar_EXE.bat</span> para gerar <span className="font-mono text-slate-800 dark:text-slate-200">dist\InfoViaContratos.exe</span> sem janela de terminal.
+              Extraia o ZIP no Windows e dê um duplo clique em <span className="font-mono text-slate-800 dark:text-slate-200">Empacotar_EXE.bat</span> para gerar <span className="font-mono text-slate-800 dark:text-slate-200">dist\InfoViaAutomacoes.exe</span> sem janela de terminal.
             </p>
           </div>
           <a
             href="/api/download-project"
-            download="InfoViaContratos_Desktop.zip"
+            download="InfoViaAutomacoes_Desktop.zip"
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderArchive className="w-4 h-4" />

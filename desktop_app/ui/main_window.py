@@ -6,13 +6,42 @@ import customtkinter as ctk
 import pandas as pd
 
 from config import APP_TITLE, carregar_preferencias, salvar_preferencias
-from core.excel_handler import carregar_e_validar_planilha, exportar_relatorio_excel
+from core.excel_handler import (
+    carregar_e_validar_planilha,
+    exportar_relatorio_excel,
+    salvar_modelo_excel,
+)
 from core.execution_control import ExecutionController
 from core.infovia_robot import executar_lote
 from ui.components import LiveErpViewer, LiveLogPanel, MetricCard, QueuePreviewPanel
 from ui.enderecos_tab import EnderecosWorkspace
 from ui.sidebar import SidebarFrame
 from ui.theme import COLORS, FONTS, aplicar_tema
+
+
+MODO_METADADOS = {
+    "cadastro": {
+        "breadcrumb": "InfoVia Automações  /  Contratos  /  Novo Cadastro",
+        "titulo": "Cadastrar Contratos",
+        "subtitulo": "Importe a planilha de novos contratos (.xlsx) em aba única para criar lançamentos no ERP.",
+        "btn_iniciar": "Iniciar Cadastro",
+        "btn_modelo": "Modelo — Cadastro (.xlsx)",
+        "modelo_arquivo": "modelo_contratos_aba_unica.xlsx",
+    },
+    "alteracao": {
+        "breadcrumb": "InfoVia Automações  /  Contratos  /  Alteração",
+        "titulo": "Alterar Contratos Existentes",
+        "subtitulo": "Importe a planilha de ajustes (.xlsx) para reajustar mensalidades e incluir itens em contratos.",
+        "btn_iniciar": "Iniciar Alteração",
+        "btn_modelo": "Modelo — Alteração (.xlsx)",
+        "modelo_arquivo": "modelo_alteracoes_aba_unica.xlsx",
+    },
+    "enderecos": {
+        "breadcrumb": "InfoVia Automações  /  Participantes  /  Endereços",
+        "titulo": "Conferência de Endereços",
+        "subtitulo": "Carregue o PDF 'Relatório de Participantes', valide CNPJs na Receita Federal e atualize divergências.",
+    },
+}
 
 
 class InfoViaDesktopApp(ctk.CTk):
@@ -35,28 +64,45 @@ class InfoViaDesktopApp(ctk.CTk):
         self._inicio_ts: float | None = None
 
         self._modo_atual = "cadastro"
-        self._caminho_planilha: str | None = None
-        self._df_planilha: pd.DataFrame | None = None
-        self._grupos: list[dict] = []
+        self._estados_modo: dict[str, dict] = {
+            "cadastro": self._novo_estado_contrato(),
+            "alteracao": self._novo_estado_contrato(),
+        }
         self._resultados: list[dict] = []
-        self._df_resultado: pd.DataFrame | None = None
 
         self._construir_layout()
+        self._aplicar_cabecalho_modo()
         self.after(60, self._processar_fila_ui)
         self.after(500, self._atualizar_cronometro)
         self.protocol("WM_DELETE_WINDOW", self._ao_fechar)
+
+    @staticmethod
+    def _novo_estado_contrato() -> dict:
+        return {
+            "caminho": None,
+            "df": None,
+            "grupos": [],
+            "resultados": [],
+            "df_resultado": None,
+        }
+
+    def _estado_atual(self) -> dict:
+        if self._modo_atual not in self._estados_modo:
+            self._estados_modo[self._modo_atual] = self._novo_estado_contrato()
+        return self._estados_modo[self._modo_atual]
 
     def _construir_layout(self):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        # Barra Lateral
+        # Barra Lateral com navegação dedicada
         self.sidebar = SidebarFrame(
             self,
             empresas=self.prefs["empresas_salvas"],
             empresa_inicial=self.prefs.get("empresa_selecionada", "Segala Comércio"),
             tema_inicial=self.prefs.get("tema", "Escuro"),
-            modo_nav_inicial=self.prefs.get("modo_navegador", "Oculto"),
+            modo_inicial=self._modo_atual,
+            on_change_modo=self._ao_trocar_modo,
             on_change_tema=self._ao_trocar_tema,
             on_change_empresa=self._ao_trocar_empresa,
             on_save_empresa=self._ao_salvar_empresa,
@@ -69,43 +115,47 @@ class InfoViaDesktopApp(ctk.CTk):
         main.grid_columnconfigure(0, weight=1)
         main.grid_rowconfigure(1, weight=1)
 
-        # 1. Cabeçalho + Seletor de Modo
+        # 1. Cabeçalho contextual limpo (Breadcrumb + Título + Sessão ativa)
         topo = ctk.CTkFrame(main, fg_color="transparent")
         topo.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         topo.grid_columnconfigure(0, weight=1)
 
+        self.lbl_breadcrumb = ctk.CTkLabel(
+            topo,
+            text="",
+            font=FONTS["caption"],
+            text_color=COLORS["text_muted"],
+            anchor="w",
+        )
+        self.lbl_breadcrumb.grid(row=0, column=0, sticky="w")
+
         self.lbl_titulo_principal = ctk.CTkLabel(
             topo,
-            text="Automação de Contratos",
+            text="",
             font=FONTS["title"],
             text_color=COLORS["text_primary"],
             anchor="w",
         )
-        self.lbl_titulo_principal.grid(row=0, column=0, sticky="w")
+        self.lbl_titulo_principal.grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         self.lbl_subtitulo = ctk.CTkLabel(
             topo,
-            text="Selecione o modo de operação e carregue a planilha Excel (.xlsx) em aba única.",
+            text="",
             font=FONTS["body"],
             text_color=COLORS["text_secondary"],
             anchor="w",
         )
-        self.lbl_subtitulo.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        self.lbl_subtitulo.grid(row=2, column=0, sticky="w", pady=(2, 0))
 
-        self.var_modo = ctk.StringVar(value="Cadastrar Novos Contratos")
-        self.seg_modo = ctk.CTkSegmentedButton(
+        self.lbl_sessao_topo = ctk.CTkLabel(
             topo,
-            values=[
-                "Cadastrar Novos Contratos",
-                "Alterar Contratos Existentes",
-                "Endereços (PDF)",
-            ],
-            variable=self.var_modo,
-            command=self._ao_trocar_modo,
-            height=36,
-            font=FONTS["body_bold"],
+            text="",
+            font=FONTS["caption"],
+            text_color=COLORS["text_muted"],
+            anchor="e",
         )
-        self.seg_modo.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.lbl_sessao_topo.grid(row=0, column=1, rowspan=2, sticky="ne")
+        self._atualizar_label_sessao()
 
         # Container Contratos (Cadastro / Alteração)
         self.frame_contratos = ctk.CTkFrame(main, fg_color="transparent")
@@ -117,10 +167,10 @@ class InfoViaDesktopApp(ctk.CTk):
         self.frame_enderecos = EnderecosWorkspace(
             main,
             sidebar=self.sidebar,
-            on_lock_change=lambda travar: self.seg_modo.configure(state="disabled" if travar else "normal"),
+            on_lock_change=lambda travar: self.sidebar.definir_bloqueio_execucao(travar),
         )
 
-        # 2. Barra de Arquivo + Controles de Execução
+        # 2. Barra de Arquivo + Modelo Contextual + Controles de Execução
         card_controle = ctk.CTkFrame(
             self.frame_contratos,
             corner_radius=10,
@@ -133,13 +183,13 @@ class InfoViaDesktopApp(ctk.CTk):
 
         linha_arquivo = ctk.CTkFrame(card_controle, fg_color="transparent")
         linha_arquivo.grid(row=0, column=0, padx=16, pady=(14, 10), sticky="ew")
-        linha_arquivo.grid_columnconfigure(1, weight=1)
+        linha_arquivo.grid_columnconfigure(2, weight=1)
 
         self.btn_escolher_arquivo = ctk.CTkButton(
             linha_arquivo,
             text="Selecionar Planilha (.xlsx)",
             height=38,
-            width=210,
+            width=195,
             fg_color=COLORS["bg_subtle"],
             hover_color=COLORS["border"],
             border_width=1,
@@ -148,7 +198,22 @@ class InfoViaDesktopApp(ctk.CTk):
             font=FONTS["body_bold"],
             command=self._selecionar_planilha,
         )
-        self.btn_escolher_arquivo.grid(row=0, column=0, padx=(0, 12))
+        self.btn_escolher_arquivo.grid(row=0, column=0, padx=(0, 8))
+
+        self.btn_baixar_modelo = ctk.CTkButton(
+            linha_arquivo,
+            text="Modelo — Cadastro (.xlsx)",
+            height=38,
+            width=185,
+            fg_color="transparent",
+            hover_color=COLORS["bg_subtle"],
+            border_width=1,
+            border_color=COLORS["border"],
+            text_color=COLORS["text_secondary"],
+            font=FONTS["caption"],
+            command=self._baixar_modelo_atual,
+        )
+        self.btn_baixar_modelo.grid(row=0, column=1, padx=(0, 12))
 
         self.lbl_arquivo = ctk.CTkLabel(
             linha_arquivo,
@@ -157,16 +222,16 @@ class InfoViaDesktopApp(ctk.CTk):
             text_color=COLORS["text_muted"],
             anchor="w",
         )
-        self.lbl_arquivo.grid(row=0, column=1, sticky="ew")
+        self.lbl_arquivo.grid(row=0, column=2, sticky="ew")
 
         botoes_acao = ctk.CTkFrame(linha_arquivo, fg_color="transparent")
-        botoes_acao.grid(row=0, column=2, sticky="e")
+        botoes_acao.grid(row=0, column=3, sticky="e")
 
         self.btn_iniciar = ctk.CTkButton(
             botoes_acao,
-            text="Iniciar Automação",
+            text="Iniciar Cadastro",
             height=38,
-            width=170,
+            width=160,
             fg_color=COLORS["accent"],
             hover_color=COLORS["accent_hover"],
             font=FONTS["body_bold"],
@@ -178,7 +243,7 @@ class InfoViaDesktopApp(ctk.CTk):
             botoes_acao,
             text="Pausar",
             height=38,
-            width=105,
+            width=96,
             fg_color=COLORS["warning"],
             hover_color=COLORS["warning_hover"],
             font=FONTS["body_bold"],
@@ -191,7 +256,7 @@ class InfoViaDesktopApp(ctk.CTk):
             botoes_acao,
             text="Cancelar",
             height=38,
-            width=105,
+            width=96,
             fg_color=COLORS["danger"],
             hover_color=COLORS["danger_hover"],
             font=FONTS["body_bold"],
@@ -325,7 +390,69 @@ class InfoViaDesktopApp(ctk.CTk):
         self.scroll_relatorio.grid_columnconfigure(2, weight=1)
         self.scroll_relatorio.grid_columnconfigure(5, weight=2)
 
-    # ==================== EVENTOS DE INTERFACE ====================
+    # ==================== CABEÇALHO & TROCA DE MÓDULOS ====================
+
+    def _atualizar_label_sessao(self):
+        empresa, usuario, _ = self.sidebar.obter_credenciais()
+        self.lbl_sessao_topo.configure(
+            text=f"{empresa}  ·  {usuario or 'usuário não informado'}"
+        )
+
+    def _aplicar_cabecalho_modo(self):
+        meta = MODO_METADADOS[self._modo_atual]
+        self.lbl_breadcrumb.configure(text=meta["breadcrumb"])
+        self.lbl_titulo_principal.configure(text=meta["titulo"])
+        self.lbl_subtitulo.configure(text=meta["subtitulo"])
+        self.sidebar.definir_modo_ativo(self._modo_atual)
+
+        if self._modo_atual in ("cadastro", "alteracao"):
+            self.btn_iniciar.configure(text=meta["btn_iniciar"])
+            self.btn_baixar_modelo.configure(text=meta["btn_modelo"])
+            self._restaurar_visao_contrato()
+
+    def _restaurar_visao_contrato(self):
+        est = self._estado_atual()
+        caminho = est["caminho"]
+        grupos = est["grupos"]
+        df_res = est["df_resultado"]
+
+        if caminho and grupos:
+            nome_arq = caminho.replace("\\", "/").split("/")[-1]
+            self.lbl_arquivo.configure(text=nome_arq, text_color=COLORS["text_primary"])
+            total_itens = sum(len(g["itens"]) for g in grupos)
+            self.card_total.set_value(str(len(grupos)))
+            self.card_itens.set_value(str(total_itens))
+            self.lbl_status_prog.configure(text=f"Planilha pronta ({len(grupos)} contratos na fila).")
+            self.preview_panel.atualizar_fila(grupos, self._modo_atual)
+        else:
+            self.lbl_arquivo.configure(text="Nenhum arquivo selecionado", text_color=COLORS["text_muted"])
+            self.card_total.set_value("0")
+            self.card_itens.set_value("0")
+            self.lbl_status_prog.configure(text="Aguardando planilha para iniciar.")
+            self.preview_panel.atualizar_fila([], self._modo_atual)
+
+        self.progress_bar.set(0.0)
+        self.lbl_tempo_pct.configure(text="0%  ·  00:00")
+
+        if df_res is not None and not df_res.empty:
+            sucessos = len(df_res[df_res["Status"] == "Sucesso"])
+            erros = len(df_res[df_res["Status"] != "Sucesso"])
+            self.card_sucesso.set_value(str(sucessos), COLORS["success"])
+            self.card_erros.set_value(
+                str(erros), COLORS["danger"] if erros > 0 else COLORS["text_primary"]
+            )
+            self._renderizar_relatorio(df_res)
+            self.btn_exportar_rel.configure(state="normal")
+        else:
+            self.card_sucesso.set_value("0", COLORS["success"])
+            self.card_erros.set_value("0", COLORS["text_primary"])
+            self._limpar_tabela_relatorio()
+            self.lbl_rel_resumo.configure(
+                text="O relatório será exibido aqui após a conclusão da execução."
+            )
+            self.btn_exportar_rel.configure(state="disabled")
+
+        self.tabview.set("Fila da Planilha")
 
     def _ao_trocar_tema(self, valor: str):
         aplicar_tema("Dark" if valor == "Escuro" else "Light")
@@ -335,42 +462,51 @@ class InfoViaDesktopApp(ctk.CTk):
     def _ao_trocar_empresa(self, empresa: str):
         self.prefs["empresa_selecionada"] = empresa
         salvar_preferencias(self.prefs)
+        self._atualizar_label_sessao()
 
     def _ao_salvar_empresa(self, empresa: str, usuario: str, senha: str):
         self.prefs["empresas_salvas"][empresa] = {"usuario": usuario, "senha": senha}
         self.prefs["empresa_selecionada"] = empresa
         salvar_preferencias(self.prefs)
+        self._atualizar_label_sessao()
 
-    def _ao_trocar_modo(self, valor: str):
+    def _ao_trocar_modo(self, novo_modo: str):
         if self._executando or self.frame_enderecos.esta_executando():
-            mapa_label = {
-                "cadastro": "Cadastrar Novos Contratos",
-                "alteracao": "Alterar Contratos Existentes",
-                "enderecos": "Endereços (PDF)",
-            }
-            self.var_modo.set(mapa_label.get(self._modo_atual, "Cadastrar Novos Contratos"))
-            messagebox.showwarning("Em execução", "Não é possível trocar o modo durante uma execução ativa.")
+            messagebox.showwarning("Em execução", "Não é possível trocar de módulo durante uma execução ativa.")
             return
 
-        if valor == "Endereços (PDF)":
-            self._modo_atual = "enderecos"
-            self.lbl_titulo_principal.configure(text="Atualização de Endereços")
-            self.lbl_subtitulo.configure(
-                text="Carregue o PDF 'Relatório de Participantes' do InfoVia, valide CNPJs na Receita Federal e atualize no ERP."
-            )
+        if novo_modo == self._modo_atual:
+            return
+
+        self._modo_atual = novo_modo
+
+        if novo_modo == "enderecos":
             self.frame_contratos.grid_forget()
             self.frame_enderecos.grid(row=1, column=0, sticky="nsew")
-            return
+        else:
+            self.frame_enderecos.grid_forget()
+            self.frame_contratos.grid(row=1, column=0, sticky="nsew")
 
-        self.frame_enderecos.grid_forget()
-        self.frame_contratos.grid(row=1, column=0, sticky="nsew")
-        self._modo_atual = "cadastro" if valor.startswith("Cadastrar") else "alteracao"
-        self.lbl_titulo_principal.configure(text="Automação de Contratos")
-        self.lbl_subtitulo.configure(
-            text="Selecione o modo de operação e carregue a planilha Excel (.xlsx) em aba única."
+        self._aplicar_cabecalho_modo()
+
+    # ==================== PLANILHAS & MODELOS ====================
+
+    def _baixar_modelo_atual(self):
+        modo = self._modo_atual if self._modo_atual in ("cadastro", "alteracao") else "cadastro"
+        meta = MODO_METADADOS[modo]
+        caminho = filedialog.asksaveasfilename(
+            title=f"Salvar {meta['btn_modelo']}",
+            defaultextension=".xlsx",
+            initialfile=meta["modelo_arquivo"],
+            filetypes=[("Planilha Excel", "*.xlsx")],
         )
-        if self._caminho_planilha:
-            self._carregar_planilha(self._caminho_planilha)
+        if not caminho:
+            return
+        try:
+            salvar_modelo_excel(caminho, modo)
+            messagebox.showinfo("Modelo Salvo", f"Planilha modelo salva em:\n{caminho}")
+        except Exception as e:
+            messagebox.showerror("Erro", f"Não foi possível salvar o modelo: {e}")
 
     def _selecionar_planilha(self):
         caminho = filedialog.askopenfilename(
@@ -388,24 +524,14 @@ class InfoViaDesktopApp(ctk.CTk):
             messagebox.showerror("Erro na Planilha", str(e))
             return
 
-        self._caminho_planilha = caminho
-        self._df_planilha = df
-        self._grupos = grupos
+        est = self._estado_atual()
+        est["caminho"] = caminho
+        est["df"] = df
+        est["grupos"] = grupos
+        est["resultados"] = []
+        est["df_resultado"] = None
 
-        nome_arq = caminho.replace("\\", "/").split("/")[-1]
-        self.lbl_arquivo.configure(text=nome_arq, text_color=COLORS["text_primary"])
-
-        total_itens = sum(len(g["itens"]) for g in grupos)
-        self.card_total.set_value(str(len(grupos)))
-        self.card_itens.set_value(str(total_itens))
-        self.card_sucesso.set_value("0", COLORS["success"])
-        self.card_erros.set_value("0", COLORS["text_primary"])
-        self.lbl_status_prog.configure(text=f"Planilha pronta ({len(grupos)} contratos na fila).")
-        self.progress_bar.set(0.0)
-        self.lbl_tempo_pct.configure(text="0%  ·  00:00")
-
-        self.preview_panel.atualizar_fila(grupos, self._modo_atual)
-        self.tabview.set("Fila da Planilha")
+        self._restaurar_visao_contrato()
 
     # ==================== CONTROLE DE EXECUÇÃO ====================
 
@@ -413,7 +539,8 @@ class InfoViaDesktopApp(ctk.CTk):
         if self._executando:
             return
 
-        if self._df_planilha is None or not self._grupos:
+        est = self._estado_atual()
+        if est["df"] is None or not est["grupos"]:
             messagebox.showwarning("Planilha", "Selecione uma planilha Excel válida antes de iniciar.")
             return
 
@@ -425,11 +552,13 @@ class InfoViaDesktopApp(ctk.CTk):
         self.prefs["empresa_selecionada"] = empresa
         self.prefs["modo_navegador"] = "Oculto" if self.sidebar.navegador_oculto() else "Visível"
         salvar_preferencias(self.prefs)
+        self._atualizar_label_sessao()
 
         self._executando = True
         self._inicio_ts = time.time()
         self._resultados = []
-        self._df_resultado = None
+        est["resultados"] = []
+        est["df_resultado"] = None
 
         self.card_sucesso.set_value("0", COLORS["success"])
         self.card_erros.set_value("0", COLORS["text_primary"])
@@ -440,7 +569,7 @@ class InfoViaDesktopApp(ctk.CTk):
 
         self.btn_iniciar.configure(state="disabled")
         self.btn_escolher_arquivo.configure(state="disabled")
-        self.seg_modo.configure(state="disabled")
+        self.btn_baixar_modelo.configure(state="disabled")
         self.sidebar.definir_bloqueio_execucao(True)
         self.btn_pausar.configure(state="normal", text="Pausar")
         self.btn_cancelar.configure(state="normal")
@@ -456,12 +585,13 @@ class InfoViaDesktopApp(ctk.CTk):
         )
 
         ocultar = self.sidebar.navegador_oculto()
-        df_copia = self._df_planilha.copy()
+        modo_exec = self._modo_atual
+        df_copia = est["df"].copy()
 
         def worker():
             try:
                 df_res = executar_lote(
-                    modo=self._modo_atual,
+                    modo=modo_exec,
                     usuario=usuario,
                     senha=senha,
                     df_planilha=df_copia,
@@ -516,6 +646,7 @@ class InfoViaDesktopApp(ctk.CTk):
                 elif tipo == "result_row":
                     _, row = evento
                     self._resultados.append(row)
+                    self._estado_atual()["resultados"].append(row)
                     sucessos = sum(1 for r in self._resultados if r["Status"] == "Sucesso")
                     erros = sum(1 for r in self._resultados if r["Status"] != "Sucesso")
                     self.card_sucesso.set_value(str(sucessos), COLORS["success"])
@@ -545,11 +676,11 @@ class InfoViaDesktopApp(ctk.CTk):
 
     def _finalizar_execucao(self, df_res: pd.DataFrame, erro_fatal: str | None):
         self._executando = False
-        self._df_resultado = df_res
+        self._estado_atual()["df_resultado"] = df_res
 
         self.btn_iniciar.configure(state="normal")
         self.btn_escolher_arquivo.configure(state="normal")
-        self.seg_modo.configure(state="normal")
+        self.btn_baixar_modelo.configure(state="normal")
         self.sidebar.definir_bloqueio_execucao(False)
         self.btn_pausar.configure(state="disabled", text="Pausar", fg_color=COLORS["warning"])
         self.btn_cancelar.configure(state="disabled")
@@ -612,7 +743,8 @@ class InfoViaDesktopApp(ctk.CTk):
                 ).grid(row=r_i, column=c_i, padx=10, pady=4, sticky="ew")
 
     def _exportar_relatorio(self):
-        if self._df_resultado is None or self._df_resultado.empty:
+        df_res = self._estado_atual().get("df_resultado")
+        if df_res is None or df_res.empty:
             return
         nome_padrao = f"relatorio_{self._modo_atual}_{time.strftime('%Y%m%d_%H%M%S')}.xlsx"
         caminho = filedialog.asksaveasfilename(
@@ -624,7 +756,7 @@ class InfoViaDesktopApp(ctk.CTk):
         if not caminho:
             return
         try:
-            exportar_relatorio_excel(self._df_resultado, caminho)
+            exportar_relatorio_excel(df_res, caminho)
             messagebox.showinfo("Relatório Salvo", f"Relatório exportado em:\n{caminho}")
         except Exception as e:
             messagebox.showerror("Erro", f"Falha ao exportar relatório: {e}")

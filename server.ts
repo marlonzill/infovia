@@ -421,7 +421,7 @@ async function startServer() {
     try {
       const files = collectDesktopFiles(DESKTOP_DIR);
       const zip = new JSZip();
-      const rootFolder = zip.folder("InfoViaContratos_Desktop");
+      const rootFolder = zip.folder("InfoViaAutomacoes_Desktop");
       if (rootFolder) {
         for (const file of files) {
           rootFolder.file(file.path, file.content);
@@ -429,7 +429,7 @@ async function startServer() {
       }
       const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
       res.setHeader("Content-Type", "application/zip");
-      res.setHeader("Content-Disposition", 'attachment; filename="InfoViaContratos_Desktop.zip"');
+      res.setHeader("Content-Disposition", 'attachment; filename="InfoViaAutomacoes_Desktop.zip"');
       res.send(buffer);
     } catch (err) {
       res.status(500).json({ error: String(err) });

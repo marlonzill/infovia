@@ -1,8 +1,14 @@
-from tkinter import filedialog, messagebox
+from tkinter import messagebox
 import customtkinter as ctk
 
-from core.excel_handler import salvar_modelo_excel
 from ui.theme import COLORS, FONTS
+
+
+MENU_MODULOS = [
+    ("cadastro", "Cadastrar Contratos"),
+    ("alteracao", "Alterar Existentes"),
+    ("enderecos", "Conferência de Endereços"),
+]
 
 
 class SidebarFrame(ctk.CTkFrame):
@@ -12,15 +18,16 @@ class SidebarFrame(ctk.CTkFrame):
         empresas: dict,
         empresa_inicial: str,
         tema_inicial: str,
-        modo_nav_inicial: str,
-        on_change_tema,
-        on_change_empresa,
-        on_save_empresa,
+        modo_inicial: str = "cadastro",
+        on_change_modo=None,
+        on_change_tema=None,
+        on_change_empresa=None,
+        on_save_empresa=None,
         **kwargs,
     ):
         super().__init__(
             master,
-            width=290,
+            width=278,
             corner_radius=0,
             fg_color=COLORS["bg_sidebar"],
             border_width=1,
@@ -29,23 +36,26 @@ class SidebarFrame(ctk.CTkFrame):
         )
         self.grid_propagate(False)
         self.empresas = empresas
+        self.on_change_modo = on_change_modo
         self.on_change_tema = on_change_tema
         self.on_change_empresa = on_change_empresa
         self.on_save_empresa = on_save_empresa
         self._senha_visivel = False
+        self._modo_ativo = modo_inicial
+        self._nav_buttons: dict[str, ctk.CTkButton] = {}
 
-        self._construir_ui(empresa_inicial, tema_inicial, modo_nav_inicial)
+        self._construir_ui(empresa_inicial, tema_inicial)
 
-    def _construir_ui(self, empresa_inicial: str, tema_inicial: str, modo_nav_inicial: str):
+    def _construir_ui(self, empresa_inicial: str, tema_inicial: str):
         self.grid_columnconfigure(0, weight=1)
 
-        # Cabeçalho da Marca
+        # Marca
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, padx=20, pady=(22, 14), sticky="ew")
+        header.grid(row=0, column=0, padx=20, pady=(20, 14), sticky="ew")
 
         ctk.CTkLabel(
             header,
-            text="InfoVia Contratos",
+            text="InfoVia Automações",
             font=("Segoe UI", 19, "bold"),
             text_color=COLORS["text_primary"],
             anchor="w",
@@ -61,9 +71,38 @@ class SidebarFrame(ctk.CTkFrame):
 
         self._divisor(row=1)
 
-        # Seção Acesso ERP
+        # Navegação principal por módulo
+        sec_menu = ctk.CTkFrame(self, fg_color="transparent")
+        sec_menu.grid(row=2, column=0, padx=16, pady=(14, 12), sticky="ew")
+        sec_menu.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            sec_menu,
+            text="Módulos de Automação",
+            font=FONTS["caption"],
+            text_color=COLORS["text_muted"],
+            anchor="w",
+        ).grid(row=0, column=0, padx=4, pady=(0, 6), sticky="w")
+
+        for idx, (chave, titulo) in enumerate(MENU_MODULOS, start=1):
+            btn = ctk.CTkButton(
+                sec_menu,
+                text=titulo,
+                height=38,
+                anchor="w",
+                corner_radius=8,
+                command=lambda m=chave: self._ao_clicar_modulo(m),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", pady=2)
+            self._nav_buttons[chave] = btn
+
+        self.definir_modo_ativo(self._modo_ativo)
+
+        self._divisor(row=3)
+
+        # Acesso ERP
         sec_acesso = ctk.CTkFrame(self, fg_color="transparent")
-        sec_acesso.grid(row=2, column=0, padx=20, pady=12, sticky="ew")
+        sec_acesso.grid(row=4, column=0, padx=20, pady=12, sticky="ew")
         sec_acesso.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
@@ -86,7 +125,7 @@ class SidebarFrame(ctk.CTkFrame):
             height=34,
             font=FONTS["body"],
         )
-        self.combo_empresa.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.combo_empresa.grid(row=1, column=0, sticky="ew", pady=(0, 8))
 
         ctk.CTkLabel(
             sec_acesso,
@@ -102,7 +141,7 @@ class SidebarFrame(ctk.CTkFrame):
             placeholder_text="usuario@empresa.com.br",
             font=FONTS["body"],
         )
-        self.entry_usuario.grid(row=3, column=0, sticky="ew", pady=(3, 10))
+        self.entry_usuario.grid(row=3, column=0, sticky="ew", pady=(3, 8))
 
         ctk.CTkLabel(
             sec_acesso,
@@ -128,7 +167,7 @@ class SidebarFrame(ctk.CTkFrame):
         self.btn_olho = ctk.CTkButton(
             senha_row,
             text="Ver",
-            width=48,
+            width=52,
             height=34,
             fg_color=COLORS["bg_subtle"],
             hover_color=COLORS["border"],
@@ -140,7 +179,7 @@ class SidebarFrame(ctk.CTkFrame):
 
         self.btn_salvar_cred = ctk.CTkButton(
             sec_acesso,
-            text="Salvar Credenciais da Empresa",
+            text="Salvar Credenciais",
             height=32,
             fg_color="transparent",
             border_width=1,
@@ -154,38 +193,15 @@ class SidebarFrame(ctk.CTkFrame):
 
         self._preencher_credenciais(inicial)
 
-        self._divisor(row=3)
+        # Espaçador flexível antes das preferências
+        self.grid_rowconfigure(5, weight=1)
 
-        # Seção Execução & Aparência
+        self._divisor(row=6)
+
+        # Preferências
         sec_config = ctk.CTkFrame(self, fg_color="transparent")
-        sec_config.grid(row=4, column=0, padx=20, pady=12, sticky="ew")
+        sec_config.grid(row=7, column=0, padx=20, pady=(12, 16), sticky="ew")
         sec_config.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(
-            sec_config,
-            text="Preferências",
-            font=FONTS["subheading"],
-            text_color=COLORS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
-
-        ctk.CTkLabel(
-            sec_config,
-            text="Modo do Navegador",
-            font=FONTS["caption"],
-            text_color=COLORS["text_secondary"],
-            anchor="w",
-        ).grid(row=1, column=0, sticky="w")
-
-        ctk.CTkLabel(
-            sec_config,
-            text="Oculto · Painel Ao Vivo Embutido",
-            font=FONTS["body_bold"],
-            text_color=COLORS["accent"],
-            fg_color=COLORS["bg_subtle"],
-            corner_radius=6,
-            height=32,
-        ).grid(row=2, column=0, sticky="ew", pady=(4, 12))
 
         ctk.CTkLabel(
             sec_config,
@@ -193,7 +209,7 @@ class SidebarFrame(ctk.CTkFrame):
             font=FONTS["caption"],
             text_color=COLORS["text_secondary"],
             anchor="w",
-        ).grid(row=3, column=0, sticky="w")
+        ).grid(row=0, column=0, sticky="w")
 
         self.var_tema = ctk.StringVar(value=tema_inicial)
         self.seg_tema = ctk.CTkSegmentedButton(
@@ -204,63 +220,39 @@ class SidebarFrame(ctk.CTkFrame):
             height=32,
             font=FONTS["caption"],
         )
-        self.seg_tema.grid(row=4, column=0, sticky="ew", pady=(4, 0))
-
-        self._divisor(row=5)
-
-        # Seção Planilhas Modelo
-        sec_modelos = ctk.CTkFrame(self, fg_color="transparent")
-        sec_modelos.grid(row=6, column=0, padx=20, pady=12, sticky="ew")
-        sec_modelos.grid_columnconfigure(0, weight=1)
+        self.seg_tema.grid(row=1, column=0, sticky="ew", pady=(4, 10))
 
         ctk.CTkLabel(
-            sec_modelos,
-            text="Planilhas Modelo (.xlsx)",
-            font=FONTS["subheading"],
-            text_color=COLORS["text_primary"],
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
-
-        ctk.CTkButton(
-            sec_modelos,
-            text="Baixar Modelo — Cadastro",
-            height=34,
-            fg_color=COLORS["bg_subtle"],
-            hover_color=COLORS["border"],
-            text_color=COLORS["text_primary"],
-            border_width=1,
-            border_color=COLORS["border"],
-            font=FONTS["caption"],
-            command=lambda: self._baixar_modelo("cadastro"),
-        ).grid(row=1, column=0, sticky="ew", pady=(0, 6))
-
-        ctk.CTkButton(
-            sec_modelos,
-            text="Baixar Modelo — Alteração",
-            height=34,
-            fg_color=COLORS["bg_subtle"],
-            hover_color=COLORS["border"],
-            text_color=COLORS["text_primary"],
-            border_width=1,
-            border_color=COLORS["border"],
-            font=FONTS["caption"],
-            command=lambda: self._baixar_modelo("alteracao"),
-        ).grid(row=2, column=0, sticky="ew")
-
-        # Espaçador inferior
-        self.grid_rowconfigure(7, weight=1)
-
-        ctk.CTkLabel(
-            self,
-            text="Compatível com ERP InfoVia (PrimeFaces)",
+            sec_config,
+            text="Navegador oculto · Painel Ao Vivo ativo",
             font=("Segoe UI", 10),
             text_color=COLORS["text_muted"],
-        ).grid(row=8, column=0, padx=20, pady=(0, 14), sticky="w")
+            anchor="w",
+        ).grid(row=2, column=0, sticky="w")
 
     def _divisor(self, row: int):
         ctk.CTkFrame(self, height=1, fg_color=COLORS["border"]).grid(
             row=row, column=0, padx=20, sticky="ew"
         )
+
+    def _ao_clicar_modulo(self, modo: str):
+        if modo == self._modo_ativo:
+            return
+        if self.on_change_modo:
+            self.on_change_modo(modo)
+
+    def definir_modo_ativo(self, modo: str):
+        self._modo_ativo = modo
+        for chave, btn in self._nav_buttons.items():
+            ativo = chave == modo
+            btn.configure(
+                fg_color=COLORS["nav_active_bg"] if ativo else "transparent",
+                hover_color=COLORS["nav_active_bg"] if ativo else COLORS["bg_subtle"],
+                text_color=COLORS["nav_active_text"] if ativo else COLORS["text_secondary"],
+                border_width=1 if ativo else 0,
+                border_color=COLORS["nav_active_border"] if ativo else COLORS["border"],
+                font=FONTS["body_bold"] if ativo else FONTS["body"],
+            )
 
     def _preencher_credenciais(self, nome_empresa: str):
         dados = self.empresas.get(nome_empresa, {"usuario": "", "senha": ""})
@@ -295,26 +287,6 @@ class SidebarFrame(ctk.CTkFrame):
             self.on_save_empresa(empresa, usuario, senha)
         messagebox.showinfo("Salvo", f"Credenciais de '{empresa}' salvas localmente.")
 
-    def _baixar_modelo(self, modo: str):
-        nome_padrao = (
-            "modelo_contratos_aba_unica.xlsx"
-            if modo == "cadastro"
-            else "modelo_alteracoes_aba_unica.xlsx"
-        )
-        caminho = filedialog.asksaveasfilename(
-            title="Salvar Planilha Modelo",
-            defaultextension=".xlsx",
-            initialfile=nome_padrao,
-            filetypes=[("Planilha Excel", "*.xlsx")],
-        )
-        if not caminho:
-            return
-        try:
-            salvar_modelo_excel(caminho, modo)
-            messagebox.showinfo("Modelo Salvo", f"Planilha salva em:\n{caminho}")
-        except Exception as e:
-            messagebox.showerror("Erro", f"Não foi possível salvar o modelo: {e}")
-
     def obter_credenciais(self) -> tuple[str, str, str]:
         return (
             self.var_empresa.get(),
@@ -330,3 +302,6 @@ class SidebarFrame(ctk.CTkFrame):
         self.combo_empresa.configure(state=estado)
         self.entry_usuario.configure(state=estado)
         self.entry_senha.configure(state=estado)
+        self.btn_salvar_cred.configure(state=estado)
+        for btn in self._nav_buttons.values():
+            btn.configure(state=estado)

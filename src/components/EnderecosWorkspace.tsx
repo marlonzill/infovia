@@ -14,36 +14,128 @@ function normCampo(val: string): string {
     .trim();
 }
 
+const LOGRADOURO_ABBR: Record<string, string> = {
+  r: 'rua',
+  av: 'avenida',
+  avn: 'avenida',
+  avd: 'avenida',
+  rod: 'rodovia',
+  est: 'estrada',
+  trav: 'travessa',
+  tv: 'travessa',
+  al: 'alameda',
+  pc: 'praca',
+  pco: 'praca',
+  pca: 'praca',
+  lrg: 'largo',
+  vl: 'vila',
+  lot: 'loteamento',
+  cond: 'condominio',
+  dr: 'doutor',
+  dra: 'doutora',
+  prof: 'professor',
+  profa: 'professora',
+  eng: 'engenheiro',
+  pres: 'presidente',
+  pref: 'prefeito',
+  gov: 'governador',
+  gen: 'general',
+  cel: 'coronel',
+  cap: 'capitao',
+  ten: 'tenente',
+  maj: 'major',
+  sgt: 'sargento',
+  dep: 'deputado',
+  sen: 'senador',
+  ver: 'vereador',
+  pe: 'padre',
+  fr: 'frei',
+  sto: 'santo',
+  sta: 'santa',
+  sr: 'senhor',
+  sra: 'senhora',
+  ns: 'nossa senhora',
+  n: 'nossa',
+  mal: 'marechal',
+  brig: 'brigadeiro',
+  alm: 'almirante',
+  dom: 'dom',
+  visc: 'visconde',
+  br: 'barao',
+  marq: 'marques',
+  esq: 'esquina',
+  qd: 'quadra',
+  lt: 'lote',
+  jd: 'jardim',
+};
+
+const BAIRRO_PREFIXOS = new Set(['vila', 'loteamento', 'jardim', 'parque', 'conjunto', 'residencial']);
+
+function normLogradouro(val: string): string {
+  const tokens = normCampo(val).split(' ').filter(Boolean);
+  return tokens.map((t) => LOGRADOURO_ABBR[t] ?? t).join(' ');
+}
+
+function normBairro(val: string): string {
+  const tokens = normCampo(val)
+    .split(' ')
+    .filter(Boolean)
+    .map((t) => LOGRADOURO_ABBR[t] ?? t);
+  if (tokens.length > 1 && BAIRRO_PREFIXOS.has(tokens[0])) {
+    return tokens.slice(1).join(' ');
+  }
+  return tokens.join(' ');
+}
+
 function normCep(val: string): string {
   return String(val || '').replace(/\D/g, '');
 }
 
 function normNumero(val: string): string {
   const n = normCampo(val);
-  if (n === 's n' || n === 'sn' || n === 'sem numero' || n === '') return 'sn';
-  return n.replace(/^0+/, '') || '0';
+  if (n === 's n' || n === 'sn' || n === 's nr' || n === 'sem numero' || n === '' || n === '0') {
+    return 'sn';
+  }
+  return n.replace(/^0+/, '') || 'sn';
 }
 
 function compararEnderecos(pdfEnd: EnderecoInfo, recEnd: EnderecoInfo): string[] {
   const divs: string[] = [];
-  if (normCep(pdfEnd.cep) !== normCep(recEnd.cep)) {
+
+  const cepRec = normCep(recEnd.cep);
+  const cepPdf = normCep(pdfEnd.cep);
+  if (cepRec && cepRec !== '00000000' && cepPdf !== cepRec) {
     divs.push(`CEP (${pdfEnd.cep || 'vazio'} -> ${recEnd.cep})`);
   }
-  if (normCampo(pdfEnd.uf) !== normCampo(recEnd.uf)) {
+
+  const ufRec = normCampo(recEnd.uf);
+  if (ufRec && normCampo(pdfEnd.uf) !== ufRec) {
     divs.push(`UF (${pdfEnd.uf || 'vazio'} -> ${recEnd.uf})`);
   }
-  if (normCampo(pdfEnd.municipio) !== normCampo(recEnd.municipio)) {
+
+  const munRec = normCampo(recEnd.municipio);
+  if (munRec && normCampo(pdfEnd.municipio) !== munRec) {
     divs.push(`Município (${pdfEnd.municipio || 'vazio'} -> ${recEnd.municipio})`);
   }
-  if (normCampo(pdfEnd.bairro) !== normCampo(recEnd.bairro)) {
+
+  const baiRec = normBairro(recEnd.bairro);
+  const baiPdf = normBairro(pdfEnd.bairro);
+  if (baiRec && baiPdf !== baiRec) {
     divs.push(`Bairro (${pdfEnd.bairro || 'vazio'} -> ${recEnd.bairro})`);
   }
-  if (normCampo(pdfEnd.logradouro) !== normCampo(recEnd.logradouro)) {
+
+  const logRec = normLogradouro(recEnd.logradouro);
+  const logPdf = normLogradouro(pdfEnd.logradouro);
+  if (logRec && logPdf !== logRec) {
     divs.push(`Logradouro (${pdfEnd.logradouro || 'vazio'} -> ${recEnd.logradouro})`);
   }
-  if (normNumero(pdfEnd.numero) !== normNumero(recEnd.numero)) {
+
+  const numRec = normNumero(recEnd.numero);
+  const numPdf = normNumero(pdfEnd.numero);
+  if (recEnd.numero.trim() && numRec !== 'sn' && numPdf !== numRec) {
     divs.push(`Número (${pdfEnd.numero || 'vazio'} -> ${recEnd.numero})`);
   }
+
   return divs;
 }
 
@@ -249,8 +341,8 @@ export function EnderecosWorkspace() {
   return (
     <div className="space-y-5">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             <input
               ref={inputRef}
               type="file"
@@ -275,16 +367,7 @@ export function EnderecosWorkspace() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={totalPj === 0 || execState === 'running' || execState === 'paused'}
-              onClick={() => void iniciarConsultaReceita()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
-            >
-              <Play className="w-4 h-4" />
-              Consultar Receita (BrasilAPI)
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={execState !== 'running' && execState !== 'paused'}
@@ -306,10 +389,31 @@ export function EnderecosWorkspace() {
           </div>
         </div>
 
+        <div className="h-px bg-slate-100 dark:bg-slate-800" />
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={totalPj === 0 || execState === 'running' || execState === 'paused'}
+              onClick={() => void iniciarConsultaReceita()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+            >
+              <Play className="w-4 h-4" />
+              1. Consultar Receita Federal
+            </button>
+            <span className="text-xs text-slate-500 dark:text-slate-400">
+              Para gravar os divergentes diretamente no ERP InfoVia, execute o passo 2 no aplicativo desktop (.exe).
+            </span>
+          </div>
+          <span className="font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 shrink-0">
+            {progress}%
+          </span>
+        </div>
+
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>{progressText}</span>
-            <span className="font-mono tabular-nums">{progress}%</span>
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            {progressText}
           </div>
           <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
             <div
@@ -384,7 +488,7 @@ export function EnderecosWorkspace() {
               type="button"
               disabled={participantes.length === 0}
               onClick={exportarExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 transition-colors whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               Exportar Conferência (.xlsx)
@@ -468,7 +572,7 @@ export function EnderecosWorkspace() {
           <div className="flex-1 min-h-[260px] max-h-[360px] bg-slate-950 text-slate-200 p-4 font-mono text-xs overflow-auto space-y-1">
             {logs.length === 0 ? (
               <p className="text-slate-500">
-                Carregue o PDF e clique em &ldquo;Consultar Receita&rdquo; para comparar endereços em tempo real.
+                Carregue o PDF e clique em &ldquo;1. Consultar Receita Federal&rdquo; para comparar endereços em tempo real.
               </p>
             ) : (
               logs.map((l, idx) => (

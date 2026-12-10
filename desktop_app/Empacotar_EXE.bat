@@ -1,10 +1,10 @@
 @echo off
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-title Empacotador - InfoVia Contratos (.exe)
+title Empacotador - InfoVia Automacoes (.exe)
 
 echo ============================================================
-echo   EMPACOTADOR AUTOMATICO - INFOVIA CONTRATOS (.EXE)
+echo   EMPACOTADOR AUTOMATICO - INFOVIA AUTOMACOES (.EXE)
 echo ============================================================
 echo.
 
@@ -56,6 +56,7 @@ echo [4/5] Limpando builds anteriores...
 if exist "build" rmdir /s /q "build"
 if exist "dist" rmdir /s /q "dist"
 if exist "InfoViaContratos.spec" del /f /q "InfoViaContratos.spec"
+if exist "InfoViaAutomacoes.spec" del /f /q "InfoViaAutomacoes.spec"
 
 echo [5/5] Gerando executavel unico sem janela de terminal (--onefile --noconsole)...
 python -m PyInstaller ^
@@ -63,7 +64,7 @@ python -m PyInstaller ^
     --clean ^
     --onefile ^
     --noconsole ^
-    --name "InfoViaContratos" ^
+    --name "InfoViaAutomacoes" ^
     --collect-all customtkinter ^
     --collect-submodules pdfminer ^
     --hidden-import openpyxl ^
@@ -83,10 +84,10 @@ if errorlevel 1 (
 echo.
 echo ============================================================
 echo   SUCESSO! Executavel gerado em:
-echo   %~dp0dist\InfoViaContratos.exe
+echo   %~dp0dist\InfoViaAutomacoes.exe
 echo ============================================================
 echo.
-echo Dica: Voce pode copiar o arquivo InfoViaContratos.exe para
+echo Dica: Voce pode copiar o arquivo InfoViaAutomacoes.exe para
 echo qualquer computador Windows com Chrome, Edge ou Chromium.
 echo.
 pause
