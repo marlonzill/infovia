@@ -1422,6 +1422,9 @@ def preencher_endereco_e_salvar_duas_etapas(
     page.evaluate("window.scrollTo(0, 0)")
     time.sleep(0.15)
 
+    # Ajusta Inscrição Estadual com barra/ponto/traço antes de salvar (ex: 075/0047321 -> 0750047321)
+    ie_corrigida = _sanitizar_inscricao_estadual_se_necessario(page, controller, expandir_se_oculta=False)
+
     btn_alterar_topo = None
     btn_excluir = page.locator("button:visible").filter(
         has_text=re.compile(r"^\s*Excluir\s*$", re.IGNORECASE)
@@ -1458,11 +1461,107 @@ def preencher_endereco_e_salvar_duas_etapas(
     _emitir_tela(page, controller)
 
     erro_etapa2 = verificar_alertas_erro_erp(page)
+    if (
+        erro_etapa2
+        and not ie_corrigida
+        and re.search(r"inscri[çc][ãa]o\s+estadual", erro_etapa2, re.IGNORECASE)
+    ):
+        if _sanitizar_inscricao_estadual_se_necessario(page, controller, expandir_se_oculta=True):
+            try:
+                page.evaluate(
+                    "() => document.querySelectorAll('.ui-growl-item-container, .ui-messages-error').forEach(e => e.remove())"
+                )
+            except Exception:
+                pass
+            page.evaluate("window.scrollTo(0, 0)")
+            time.sleep(0.1)
+            btn_alterar_topo.scroll_into_view_if_needed()
+            btn_alterar_topo.click(timeout=8000)
+            _aguardar_primefaces_livre(page, 7000)
+            _garantir_pagina_saudavel(page)
+            time.sleep(0.35)
+            _emitir_tela(page, controller)
+            erro_etapa2 = verificar_alertas_erro_erp(page)
+
     if erro_etapa2:
         raise RuntimeError(f"Erro ao salvar Participante (Etapa 2): {erro_etapa2}")
 
     controller.log(f"  ✓ Participante {participante.codigo} atualizado definitivamente!", "success")
     return "atualizado"
+
+
+def _sanitizar_inscricao_estadual_se_necessario(
+    page, controller: ExecutionController, expandir_se_oculta: bool = False
+) -> bool:
+    """
+    Remove barras, pontos, traços e espaços da Inscrição Estadual no painel Principal
+    (ex: '075/0047321' -> '0750047321') para evitar bloqueio de validação na Etapa 2.
+    Retorna True se alterou o campo na tela.
+    """
+    campo_ie = _campo_por_rotulo_no_escopo(page, ["Inscrição Estadual", "Inscricao Estadual"])
+    if campo_ie is None and expandir_se_oculta:
+        cab_principal = page.locator(
+            ".ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible, h3:visible"
+        ).filter(has_text=re.compile(r"^\s*Principal\s*$", re.IGNORECASE)).first
+        try:
+            if cab_principal.count() and cab_principal.is_visible():
+                aria = (cab_principal.get_attribute("aria-expanded") or "").lower()
+                cls = (cab_principal.get_attribute("class") or "").lower()
+                if aria == "false" or ("ui-accordion-header" in cls and "ui-state-active" not in cls):
+                    cab_principal.click()
+                    _aguardar_primefaces_livre(page, 3000)
+                    campo_ie = _campo_por_rotulo_no_escopo(
+                        page, ["Inscrição Estadual", "Inscricao Estadual"]
+                    )
+        except Exception:
+            pass
+
+    if campo_ie is None:
+        return False
+
+    try:
+        if not campo_ie.is_editable():
+            return False
+        ie_atual = (campo_ie.input_value() or "").strip()
+    except Exception:
+        return False
+
+    if not ie_atual:
+        return False
+
+    # Remove '/', '.', '-' e espaços preservando dígitos e eventuais letras (ex: 'ISENTO')
+    ie_limpa = re.sub(r"[^0-9A-Za-z]+", "", ie_atual).strip()
+    if not ie_limpa or ie_limpa == ie_atual:
+        return False
+
+    controller.log(
+        f"  → Ajustando Inscrição Estadual no cadastro: '{ie_atual}' → '{ie_limpa}'",
+        "info",
+    )
+    campo_ie.scroll_into_view_if_needed()
+    campo_ie.click()
+    campo_ie.press("Control+A")
+    campo_ie.press("Backspace")
+    campo_ie.fill(ie_limpa)
+    try:
+        campo_ie.dispatch_event("change")
+    except Exception:
+        pass
+    campo_ie.press("Tab")
+    time.sleep(0.1)
+
+    try:
+        if (campo_ie.input_value() or "").strip() != ie_limpa:
+            campo_ie.click()
+            campo_ie.press("Control+A")
+            campo_ie.press("Backspace")
+            campo_ie.press_sequentially(ie_limpa, delay=15)
+            campo_ie.press("Tab")
+            time.sleep(0.1)
+    except Exception:
+        pass
+
+    return True
 
 
 def atualizar_endereco_participante(
