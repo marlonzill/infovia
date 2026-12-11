@@ -134,6 +134,16 @@ def parsear_linha_endereco(texto_endereco: str) -> EnderecoInfo:
             info.uf = m_sem_cep.group("uf").upper().strip()
 
     partes = [p.strip() for p in esq.split(",") if p.strip()]
+    if len(partes) >= 5:
+        eh_ext_log = bool(
+            re.match(r"^(?:KM|LOTE|LT|QUADRA|QD|BLOCO|BL|GLEBA|SETOR|TRECHO|FAZENDA|SITIO|LINHA)\b", partes[1], re.IGNORECASE)
+        )
+        prox_eh_num = bool(
+            re.match(r"^(?:S/?N\b|SEM\s+N|\d+)", partes[2], re.IGNORECASE)
+        )
+        if eh_ext_log and prox_eh_num:
+            partes = [f"{partes[0]}, {partes[1]}"] + partes[2:]
+
     if len(partes) >= 4:
         info.logradouro = partes[0]
         info.municipio = partes[-1]

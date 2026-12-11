@@ -117,7 +117,16 @@ function parsearLinhaEndereco(texto: string): EnderecoParsed {
     }
   }
 
-  const partes = esq.split(",").map((p) => p.trim()).filter(Boolean);
+  let partes = esq.split(",").map((p) => p.trim()).filter(Boolean);
+  if (partes.length >= 5) {
+    const ehExtLog = /^(?:KM|LOTE|LT|QUADRA|QD|BLOCO|BL|GLEBA|SETOR|TRECHO|FAZENDA|SITIO|LINHA)\b/i.test(
+      partes[1],
+    );
+    const proxEhNum = /^(?:S\/?N\b|SEM\s+N|\d+)/i.test(partes[2]);
+    if (ehExtLog && proxEhNum) {
+      partes = [`${partes[0]}, ${partes[1]}`, ...partes.slice(2)];
+    }
+  }
   if (partes.length >= 4) {
     info.logradouro = partes[0];
     info.municipio = partes[partes.length - 1];

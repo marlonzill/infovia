@@ -1861,7 +1861,7 @@ def executar_atualizacao_enderecos_erp(
                                 pass
                         break
 
-                if on_checkpoint and (idx + 1) % 5 == 0:
+                if on_checkpoint:
                     try:
                         on_checkpoint()
                     except Exception:
