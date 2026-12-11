@@ -93,8 +93,8 @@ def _pagina_com_erro_ou_travada(page) -> bool:
 
 
 def _aguardar_primefaces_livre(page, timeout_ms: int = 5000):
-    """Aguarda a fila AJAX do PrimeFaces e bloqueios visuais terminarem antes de interagir."""
-    aguardar_rede(page, min(timeout_ms, 2500))
+    """Aguarda a fila AJAX do PrimeFaces e bloqueios visuais terminarem sem travar em networkidle."""
+    time.sleep(0.08)
     limite = time.time() + (timeout_ms / 1000.0)
     while time.time() < limite:
         if _verificar_pagina_erro_http(page) is not None:
@@ -126,7 +126,7 @@ def _aguardar_primefaces_livre(page, timeout_ms: int = 5000):
                 return
         except Exception:
             return
-        time.sleep(0.12)
+        time.sleep(0.08)
 
 
 def _tentar_localizar_input_cnpj_imediato(page):
@@ -154,7 +154,7 @@ def _tentar_localizar_input_cnpj_imediato(page):
     return None
 
 
-def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 20000):
+def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 12000):
     """Aguarda o campo de filtro 'CNPJ' ficar visível na tela de Participantes e o retorna."""
     limite = time.time() + (timeout_ms / 1000.0)
     while time.time() < limite:
@@ -164,7 +164,7 @@ def _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms: int = 20000):
         campo = _tentar_localizar_input_cnpj_imediato(page)
         if campo is not None:
             return campo
-        time.sleep(0.25)
+        time.sleep(0.12)
 
     _garantir_pagina_saudavel(page)
     raise RuntimeError("Campo de filtro 'CNPJ' não ficou visível na tela de Participantes.")
@@ -277,6 +277,16 @@ def _localizar_consultar_de_participante(page, link_part):
     return None
 
 
+def _aguardar_link_menu_lateral(page, padrao: re.Pattern, timeout_s: float = 1.2):
+    limite = time.time() + timeout_s
+    while time.time() < limite:
+        achado = _localizar_link_menu_lateral(page, padrao)
+        if achado is not None:
+            return achado
+        time.sleep(0.1)
+    return _localizar_link_menu_lateral(page, padrao)
+
+
 def _clicar_elemento_icone_lateral(page, item, controller: ExecutionController, descricao: str) -> bool:
     padrao_part = re.compile(r"^\s*Participantes?\s*$", re.IGNORECASE)
     controller.log(f"  → Menu recolhido: clicando no 2º ícone (Cadastros) via {descricao}...", "info")
@@ -291,31 +301,29 @@ def _clicar_elemento_icone_lateral(page, item, controller: ExecutionController, 
         cy = box["y"] + box["height"] / 2
         try:
             page.mouse.move(cx, cy)
-            time.sleep(0.15)
+            time.sleep(0.08)
             page.mouse.click(cx, cy)
         except Exception:
             pass
-        time.sleep(1.0)
-        _emitir_tela(page, controller)
-        if _localizar_link_menu_lateral(page, padrao_part) is not None:
+        if _aguardar_link_menu_lateral(page, padrao_part, timeout_s=1.2) is not None:
+            _emitir_tela(page, controller)
             return True
 
     try:
-        item.click(force=True, timeout=5000)
+        item.click(force=True, timeout=3000)
     except Exception:
         pass
-    time.sleep(1.0)
-    _emitir_tela(page, controller)
-    if _localizar_link_menu_lateral(page, padrao_part) is not None:
+    if _aguardar_link_menu_lateral(page, padrao_part, timeout_s=1.0) is not None:
+        _emitir_tela(page, controller)
         return True
 
     try:
         item.dispatch_event("click")
     except Exception:
         pass
-    time.sleep(1.0)
+    achado = _aguardar_link_menu_lateral(page, padrao_part, timeout_s=1.0)
     _emitir_tela(page, controller)
-    return _localizar_link_menu_lateral(page, padrao_part) is not None
+    return achado is not None
 
 
 def _expandir_cadastros_barcelona(page, controller: ExecutionController) -> bool:
@@ -391,31 +399,32 @@ def _plano_b_busca_global(page, controller: ExecutionController):
             controller.log("  → Plano B: clicando no card 'Consulta Participante' na tela...", "info")
             c.scroll_into_view_if_needed()
             try:
-                c.click(force=True, timeout=6000)
+                c.click(force=True, timeout=4000)
             except Exception:
                 c.dispatch_event("click")
-            aguardar_rede(page, 10000)
-            time.sleep(0.6)
+            _aguardar_primefaces_livre(page, 4000)
+            time.sleep(0.25)
             _emitir_tela(page, controller)
             if _tentar_localizar_input_cnpj_imediato(page) is not None:
                 return
             break
 
+    _garantir_pagina_saudavel(page)
     controller.log("  → Plano B: pesquisando 'Consulta Participante' na busca global do topo...", "info")
     campo_busca = page.locator(
         "input[placeholder*='Busque' i]:visible, "
         "input[placeholder*='Pesquis' i]:visible, "
         "input[placeholder*='Procur' i]:visible"
     ).first
-    campo_busca.wait_for(state="visible", timeout=6000)
+    campo_busca.wait_for(state="visible", timeout=2000)
     campo_busca.scroll_into_view_if_needed()
     campo_busca.click(force=True)
     campo_busca.press("Control+A")
     campo_busca.press("Backspace")
     campo_busca.fill("")
-    campo_busca.press_sequentially("Consulta Participante", delay=30)
-    aguardar_rede(page, 4000)
-    time.sleep(0.8)
+    campo_busca.press_sequentially("Consulta Participante", delay=20)
+    _aguardar_primefaces_livre(page, 3000)
+    time.sleep(0.35)
     _emitir_tela(page, controller)
 
     resultado = page.locator(
@@ -425,19 +434,19 @@ def _plano_b_busca_global(page, controller: ExecutionController):
         "ul:visible li a:visible, div[role='option']:visible, a:visible, span:visible"
     ).filter(has_text=padrao_res).first
 
-    if resultado.count() and resultado.is_visible(timeout=4000):
+    if resultado.count() and resultado.is_visible(timeout=2500):
         resultado.scroll_into_view_if_needed()
         try:
-            resultado.click(force=True, timeout=6000)
+            resultado.click(force=True, timeout=4000)
         except Exception:
             resultado.dispatch_event("click")
     else:
         campo_busca.press("Enter")
 
-    aguardar_rede(page, 10000)
-    time.sleep(0.6)
+    _aguardar_primefaces_livre(page, 5000)
+    time.sleep(0.25)
     _emitir_tela(page, controller)
-    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=15000)
+    _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=10000)
     _emitir_tela(page, controller)
 
 
@@ -485,11 +494,10 @@ def retornar_para_consulta_participantes(page, controller: ExecutionController):
         if link_cons is not None:
             controller.log("  → Item 'Consultar' (Participante) já visível. Clicando...", "info")
             link_cons.scroll_into_view_if_needed()
-            link_cons.click(force=True, timeout=6000)
-            aguardar_rede(page, 10000)
-            time.sleep(0.5)
+            link_cons.click(force=True, timeout=4000)
+            _aguardar_primefaces_livre(page, 4000)
             _emitir_tela(page, controller)
-            _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+            _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=10000)
             _emitir_tela(page, controller)
             return
 
@@ -501,19 +509,27 @@ def retornar_para_consulta_participantes(page, controller: ExecutionController):
         if link_part is None:
             raise RuntimeError("Item 'Participante' não ficou visível após clicar no 2º item do menu.")
 
-        # 3. Clica em 'Participante' para abrir o submenu (se 'Consultar' ainda não estiver visível)
+        # 3. Clica em 'Participante' para abrir o submenu (com retentativa rápida se fechou/falhou)
         link_cons = _localizar_consultar_de_participante(page, link_part)
         if link_cons is None:
             controller.log("  → Clicando em 'Participante' no menu lateral...", "info")
-            link_part.scroll_into_view_if_needed()
-            try:
-                link_part.click(force=True, timeout=6000)
-            except Exception:
-                link_part.dispatch_event("click")
-            aguardar_rede(page, 3000)
-            time.sleep(0.5)
+            for tentativa_sub in (1, 2):
+                link_part.scroll_into_view_if_needed()
+                try:
+                    link_part.click(force=True, timeout=4000)
+                except Exception:
+                    link_part.dispatch_event("click")
+                limite_sub = time.time() + 1.4
+                while time.time() < limite_sub:
+                    link_cons = _localizar_consultar_de_participante(page, link_part)
+                    if link_cons is not None:
+                        break
+                    time.sleep(0.1)
+                if link_cons is not None:
+                    break
+                if tentativa_sub == 1:
+                    time.sleep(0.15)
             _emitir_tela(page, controller)
-            link_cons = _localizar_consultar_de_participante(page, link_part)
 
         if link_cons is None:
             raise RuntimeError("Submenu 'Consultar' não apareceu abaixo de 'Participante'.")
@@ -522,18 +538,18 @@ def retornar_para_consulta_participantes(page, controller: ExecutionController):
         controller.log("  → Clicando em 'Consultar'...", "info")
         link_cons.scroll_into_view_if_needed()
         try:
-            link_cons.click(force=True, timeout=6000)
+            link_cons.click(force=True, timeout=4000)
         except Exception:
             link_cons.dispatch_event("click")
-        aguardar_rede(page, 10000)
-        time.sleep(0.6)
+        _aguardar_primefaces_livre(page, 4000)
         _emitir_tela(page, controller)
-        _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=12000)
+        _aguardar_e_localizar_input_cnpj_filtro(page, timeout_ms=10000)
         _emitir_tela(page, controller)
 
     except ExecutionCancelledError:
         raise
     except Exception as menu_err:
+        _garantir_pagina_saudavel(page)
         controller.log(f"  ⚠ Menu lateral não abriu a consulta ({menu_err}). Tentando Plano B...", "warning")
         _plano_b_busca_global(page, controller)
 
@@ -544,17 +560,22 @@ def ir_para_consulta_participantes(page, controller: ExecutionController):
 
 def _clicar_lapis_editar_linha(linha, tabela_container=None):
     """Localiza e clica no ícone de lápis azul da coluna Editar dentro de uma linha."""
+    seletores_clicaveis = (
+        "a:visible, button:visible, span[role='button']:visible, "
+        "i[class*='pencil']:visible, span[class*='pencil']:visible, "
+        "i[class*='edit']:visible, svg:visible, img:visible"
+    )
     if tabela_container is not None:
         try:
             ths = tabela_container.locator("thead th:visible")
             for idx in range(ths.count()):
                 if re.search(r"\bEditar\b", ths.nth(idx).inner_text() or "", re.IGNORECASE):
                     celula = linha.locator("td").nth(idx)
-                    btn = celula.locator("a:visible, button:visible, span[role='button']:visible").first
+                    btn = celula.locator(seletores_clicaveis).first
                     if btn.count():
                         btn.scroll_into_view_if_needed()
-                        btn.wait_for(state="visible", timeout=8000)
-                        btn.click(timeout=10000)
+                        btn.wait_for(state="visible", timeout=4000)
+                        btn.click(timeout=5000)
                         return
         except Exception:
             pass
@@ -566,25 +587,39 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
         "a:visible:has(.fa-edit), button:visible:has(.fa-edit), "
         "a:visible:has(.ui-icon-pencil), button:visible:has(.ui-icon-pencil), "
         "a:visible:has(i[class*='pencil']), button:visible:has(i[class*='pencil']), "
-        "a:visible:has(span[class*='pencil']), button:visible:has(span[class*='pencil'])"
+        "a:visible:has(span[class*='pencil']), button:visible:has(span[class*='pencil']), "
+        "i[class*='pencil']:visible, span[class*='pencil']:visible"
     )
     btn_lapis = linha.locator(seletores_lapis).first
     if btn_lapis.count():
         btn_lapis.scroll_into_view_if_needed()
-        btn_lapis.wait_for(state="visible", timeout=8000)
-        btn_lapis.click(timeout=10000)
+        btn_lapis.wait_for(state="visible", timeout=4000)
+        btn_lapis.click(timeout=5000)
         return
 
-    botoes = linha.locator("td a:visible, td button:visible")
+    botoes = linha.locator("td a:visible, td button:visible, td span[role='button']:visible")
     total = botoes.count()
     for i in range(total):
         b = botoes.nth(i)
         classes = (b.get_attribute("class") or "") + " " + (b.get_attribute("title") or "")
         if "trash" not in classes.lower() and "excluir" not in classes.lower():
             b.scroll_into_view_if_needed()
-            b.wait_for(state="visible", timeout=8000)
-            b.click(timeout=10000)
+            b.wait_for(state="visible", timeout=4000)
+            b.click(timeout=5000)
             return
+
+    # Fallback para penúltima célula (padrão Editar | Excluir)
+    try:
+        tds = linha.locator("td")
+        if tds.count() >= 2:
+            penultima = tds.nth(tds.count() - 2)
+            cand = penultima.locator("a, button, i, span, svg, img").first
+            if cand.count():
+                cand.scroll_into_view_if_needed()
+                cand.click(force=True, timeout=4000)
+                return
+    except Exception:
+        pass
 
     raise RuntimeError("Ícone de lápis azul (Editar) não encontrado na linha.")
 
@@ -592,7 +627,7 @@ def _clicar_lapis_editar_linha(linha, tabela_container=None):
 def _localizar_linha_participante_por_codigo(page, cod_alvo: str):
     tabela = page.locator(".ui-datatable:visible, table:has(tbody.ui-datatable-data):visible").first
     linhas = tabela.locator("tbody.ui-datatable-data tr:visible")
-    linhas.first.wait_for(state="visible", timeout=15000)
+    linhas.first.wait_for(state="visible", timeout=12000)
 
     total = linhas.count()
     for i in range(total):
@@ -632,19 +667,18 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
     campo_cnpj.click()
     campo_cnpj.press("Control+A")
     campo_cnpj.press("Backspace")
-    time.sleep(0.1)
     campo_cnpj.fill("")
-    campo_cnpj.press_sequentially(cnpj_fmt, delay=30)
+    campo_cnpj.press_sequentially(cnpj_fmt, delay=15)
     campo_cnpj.press("Tab")
-    time.sleep(0.25)
+    time.sleep(0.1)
     _emitir_tela(page, controller)
 
     btn_consultar = page.get_by_role("button", name=re.compile(r"^\s*Consultar\s*$", re.IGNORECASE)).first
-    btn_consultar.wait_for(state="visible", timeout=10000)
+    btn_consultar.wait_for(state="visible", timeout=8000)
     btn_consultar.click()
-    _aguardar_primefaces_livre(page, 10000)
+    _aguardar_primefaces_livre(page, 6000)
     _garantir_pagina_saudavel(page)
-    time.sleep(0.4)
+    time.sleep(0.15)
     _emitir_tela(page, controller)
 
     tabela, linha_alvo, total = _localizar_linha_participante_por_codigo(page, cod_alvo)
@@ -658,7 +692,7 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
     _clicar_lapis_editar_linha(linha_alvo, tabela)
 
     reclicou = False
-    limite = time.time() + 14.0
+    limite = time.time() + 12.0
     inicio = time.time()
     while time.time() < limite:
         controller.checkpoint()
@@ -666,21 +700,21 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
         if esta_na_tela_login(page):
             raise RuntimeError("Sessão expirada ao abrir edição do participante.")
         if _edicao_participante_aberta(page):
-            _aguardar_primefaces_livre(page, 4000)
+            _aguardar_primefaces_livre(page, 2500)
             _emitir_tela(page, controller)
             return
 
-        # Se após ~3.5s ainda estiver na tela de consulta, o clique no lápis foi engolido pelo AJAX
-        if not reclicou and (time.time() - inicio) >= 3.5 and _ja_esta_na_tela_consulta(page):
+        # Se após ~3.0s ainda estiver na tela de consulta, o clique no lápis foi engolido pelo AJAX
+        if not reclicou and (time.time() - inicio) >= 3.0 and _ja_esta_na_tela_consulta(page):
             reclicou = True
-            _aguardar_primefaces_livre(page, 3000)
+            _aguardar_primefaces_livre(page, 2500)
             if _edicao_participante_aberta(page):
                 break
             controller.log("  ↻ Clique no lápis não abriu a edição ainda; clicando novamente...", "info")
             tabela2, linha2, _ = _localizar_linha_participante_por_codigo(page, cod_alvo)
             if linha2 is not None:
                 _clicar_lapis_editar_linha(linha2, tabela2)
-        time.sleep(0.35)
+        time.sleep(0.2)
 
     _garantir_pagina_saudavel(page)
     if not _edicao_participante_aberta(page):
@@ -688,11 +722,7 @@ def pesquisar_por_cnpj_e_abrir_codigo(page, participante: ParticipantePDF, contr
     _emitir_tela(page, controller)
 
 
-def _botao_alterar_endereco_visivel(page) -> bool:
-    """
-    Confirma se o formulário da seção Endereços já saiu de 'Inserir' e carregou
-    os dados da linha selecionada com o botão 'Alterar' abaixo de 'Referência'.
-    """
+def _botao_acao_endereco_visivel(page, texto_btn: str) -> bool:
     escopo = _container_enderecos(page)
     lbl_ref = escopo.locator("label:visible, span:visible").filter(
         has_text=re.compile(r"^\s*Refer[êe]ncia\s*:?\s*$", re.IGNORECASE)
@@ -701,7 +731,7 @@ def _botao_alterar_endereco_visivel(page) -> bool:
         if lbl_ref.count() and lbl_ref.is_visible():
             bb_ref = lbl_ref.bounding_box()
             candidato = lbl_ref.locator(
-                "xpath=following::button[contains(normalize-space(.), 'Alterar')][1]"
+                f"xpath=following::button[contains(normalize-space(.), '{texto_btn}')][1]"
             ).first
             if candidato.count() and candidato.is_visible():
                 bb_btn = candidato.bounding_box()
@@ -713,7 +743,7 @@ def _botao_alterar_endereco_visivel(page) -> bool:
     if escopo is not page:
         try:
             btns = escopo.locator("button:visible").filter(
-                has_text=re.compile(r"^\s*Alterar\s*$", re.IGNORECASE)
+                has_text=re.compile(rf"^\s*{re.escape(texto_btn)}\s*$", re.IGNORECASE)
             )
             if btns.count() and btns.last.is_visible():
                 return True
@@ -722,13 +752,21 @@ def _botao_alterar_endereco_visivel(page) -> bool:
     return False
 
 
+def _botao_alterar_endereco_visivel(page) -> bool:
+    """
+    Confirma se o formulário da seção Endereços já saiu de 'Inserir' e carregou
+    os dados da linha selecionada com o botão 'Alterar' abaixo de 'Referência'.
+    """
+    return _botao_acao_endereco_visivel(page, "Alterar")
+
+
 def _aguardar_modo_alterar_endereco(page, timeout_s: float = 5.0) -> bool:
     limite = time.time() + timeout_s
     while time.time() < limite:
         _garantir_pagina_saudavel(page)
         if _botao_alterar_endereco_visivel(page):
             return True
-        time.sleep(0.25)
+        time.sleep(0.15)
     return _botao_alterar_endereco_visivel(page)
 
 
@@ -739,27 +777,32 @@ def _selecionar_linha_principal_enderecos(page):
         ".ui-datatable:visible:has-text('Tipo Endere'), "
         "table:visible:has-text('Tipo Endere')"
     ).first
-    tabela_end.wait_for(state="visible", timeout=15000)
+    tabela_end.wait_for(state="visible", timeout=12000)
     tabela_end.scroll_into_view_if_needed()
 
     linhas_end = tabela_end.locator("tbody.ui-datatable-data tr:visible, tbody tr:visible")
-    linhas_end.first.wait_for(state="visible", timeout=15000)
+    linhas_end.first.wait_for(state="visible", timeout=12000)
 
     linha_principal = None
+    primeira_valida = None
     for i in range(linhas_end.count()):
-        txt = normalizar_texto(linhas_end.nth(i).inner_text())
-        if "nenhum registro" in txt:
+        cand = linhas_end.nth(i)
+        cls = (cand.get_attribute("class") or "").lower()
+        txt = normalizar_texto(cand.inner_text())
+        if "ui-datatable-empty-message" in cls or "nenhum registro" in txt:
             continue
+        if primeira_valida is None:
+            primeira_valida = cand
         if "principal" in txt:
-            linha_principal = linhas_end.nth(i)
+            linha_principal = cand
             break
 
     if linha_principal is None:
-        linha_principal = linhas_end.first
-    return tabela_end, linha_principal
+        linha_principal = primeira_valida
+    return tabela_end, linha_principal, (linha_principal is None)
 
 
-def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController):
+def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController) -> str:
     controller.checkpoint()
     _garantir_pagina_saudavel(page)
     controller.log("  → Expandindo seção 'Endereços'...", "info")
@@ -767,7 +810,7 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
     cabecalho = page.locator(
         ".ui-accordion-header:visible, .ui-tabs-nav a:visible, [role='tab']:visible, h3:visible"
     ).filter(has_text=re.compile(r"^\s*Endere[çc]os?\s*$", re.IGNORECASE)).first
-    cabecalho.wait_for(state="visible", timeout=15000)
+    cabecalho.wait_for(state="visible", timeout=12000)
     cabecalho.scroll_into_view_if_needed()
 
     aria_exp = (cabecalho.get_attribute("aria-expanded") or "").lower()
@@ -780,8 +823,8 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
     )
     if precisa_clicar:
         cabecalho.click()
-        _aguardar_primefaces_livre(page, 5000)
-        time.sleep(0.45)
+        _aguardar_primefaces_livre(page, 4000)
+        time.sleep(0.2)
 
     # Verifica se a tabela interna realmente apareceu; se não, tenta clicar mais uma vez
     tabela_probe = page.locator(
@@ -791,41 +834,57 @@ def abrir_aba_enderecos_e_editar_principal(page, controller: ExecutionController
         "table:visible:has-text('Tipo Endere')"
     ).first
     try:
-        tabela_probe.wait_for(state="visible", timeout=4000)
+        tabela_probe.wait_for(state="visible", timeout=3500)
     except Exception:
         _garantir_pagina_saudavel(page)
         try:
             cabecalho.click(force=True)
-            _aguardar_primefaces_livre(page, 5000)
-            time.sleep(0.5)
+            _aguardar_primefaces_livre(page, 4000)
+            time.sleep(0.25)
         except Exception:
             pass
 
     _emitir_tela(page, controller)
-    tabela_end, linha_principal = _selecionar_linha_principal_enderecos(page)
+    tabela_end, linha_principal, tabela_vazia = _selecionar_linha_principal_enderecos(page)
+
+    if tabela_vazia:
+        time.sleep(0.35)
+        tabela_end, linha_principal, tabela_vazia = _selecionar_linha_principal_enderecos(page)
+
+    if tabela_vazia:
+        if _botao_acao_endereco_visivel(page, "Inserir"):
+            controller.log(
+                "  ℹ Participante sem endereço na tabela interna — cadastrando como 'Principal' (Inserir)...",
+                "info",
+            )
+            _emitir_tela(page, controller)
+            return "inserir"
+        raise RuntimeError("Participante sem endereço editável na tabela interna.")
 
     controller.log("  → Clicando no lápis Editar do endereço na tabela interna...", "info")
     _clicar_lapis_editar_linha(linha_principal, tabela_end)
-    _aguardar_primefaces_livre(page, 6000)
+    _aguardar_primefaces_livre(page, 5000)
 
     # Garante que o formulário de Endereço saiu do modo 'Inserir' para o modo 'Alterar' (dados carregados)
-    if not _aguardar_modo_alterar_endereco(page, timeout_s=4.5):
+    if not _aguardar_modo_alterar_endereco(page, timeout_s=4.0):
         controller.log(
             "  ↻ Formulário de Endereços ainda em 'Inserir'; clicando novamente no lápis Editar...",
             "info",
         )
-        tabela_end2, linha_principal2 = _selecionar_linha_principal_enderecos(page)
-        _clicar_lapis_editar_linha(linha_principal2, tabela_end2)
-        _aguardar_primefaces_livre(page, 6000)
-        if not _aguardar_modo_alterar_endereco(page, timeout_s=8.0):
+        tabela_end2, linha_principal2, tabela_vazia2 = _selecionar_linha_principal_enderecos(page)
+        if not tabela_vazia2 and linha_principal2 is not None:
+            _clicar_lapis_editar_linha(linha_principal2, tabela_end2)
+            _aguardar_primefaces_livre(page, 5000)
+        if not _aguardar_modo_alterar_endereco(page, timeout_s=7.0):
             _garantir_pagina_saudavel(page)
             raise RuntimeError(
                 "Formulário da seção Endereços não carregou os dados da linha (permaneceu em 'Inserir')."
             )
 
-    _aguardar_primefaces_livre(page, 2500)
-    time.sleep(0.35)
+    _aguardar_primefaces_livre(page, 2000)
+    time.sleep(0.15)
     _emitir_tela(page, controller)
+    return "alterar"
 
 
 def _container_enderecos(page):
@@ -846,12 +905,15 @@ def _campo_por_rotulo_no_escopo(escopo, rotulos: list[str]):
             campo = lbl.locator(
                 "xpath=following::input[not(@type='hidden') and not(@type='submit') and not(@type='button')][1]"
             ).first
-            if campo.count() and campo.is_visible(timeout=1500):
-                return campo
+            try:
+                if campo.count() and campo.is_visible():
+                    return campo
+            except Exception:
+                continue
     return None
 
 
-def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 15, tab_apos: bool = False):
+def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 0, tab_apos: bool = False):
     campo = _campo_por_rotulo_no_escopo(escopo, rotulos)
     if campo is None:
         raise RuntimeError(f"Campo {rotulos[0]} não encontrado na seção Endereços.")
@@ -859,16 +921,20 @@ def _preencher_texto_campo(escopo, rotulos: list[str], valor: str, delay: int = 
     campo.click()
     campo.press("Control+A")
     campo.press("Backspace")
-    time.sleep(0.08)
     campo.fill("")
     if tem_valor(valor):
+        texto = str(valor).strip()
         if delay > 0:
-            campo.press_sequentially(str(valor).strip(), delay=delay)
+            campo.press_sequentially(texto, delay=delay)
         else:
-            campo.fill(str(valor).strip())
+            campo.fill(texto)
+            try:
+                campo.dispatch_event("change")
+            except Exception:
+                pass
     if tab_apos:
         campo.press("Tab")
-    time.sleep(0.15)
+    time.sleep(0.05)
     return campo
 
 
@@ -1213,7 +1279,7 @@ def _cidade_tela_confere(
 
 
 def preencher_endereco_e_salvar_duas_etapas(
-    page, participante: ParticipantePDF, controller: ExecutionController
+    page, participante: ParticipantePDF, controller: ExecutionController, modo_acao: str = "alterar"
 ) -> str:
     controller.checkpoint()
     rec = participante.endereco_receita
@@ -1221,7 +1287,7 @@ def preencher_endereco_e_salvar_duas_etapas(
         raise ValueError("Participante sem endereço consultado da Receita.")
 
     escopo = _container_enderecos(page)
-    houve_alteracao = False
+    houve_alteracao = modo_acao == "inserir"
 
     # 1. Lê o estado atual de todos os campos na tela
     cep_tela = _ler_valor_campo(escopo, ["CEP"])
@@ -1230,16 +1296,16 @@ def preencher_endereco_e_salvar_duas_etapas(
     # 2. Altera CEP* primeiro apenas se divergir ou estiver vazio
     if tem_valor(cep_fmt) and not ceps_equivalentes(cep_tela, cep_fmt):
         controller.log(f"  → Alterando CEP*: '{cep_tela or 'vazio'}' → '{cep_fmt}'", "info")
-        _preencher_texto_campo(escopo, ["CEP"], cep_fmt, delay=30, tab_apos=True)
-        _aguardar_primefaces_livre(page, 6000)
+        _preencher_texto_campo(escopo, ["CEP"], cep_fmt, delay=18, tab_apos=True)
+        _aguardar_primefaces_livre(page, 4500)
         _garantir_pagina_saudavel(page)
-        time.sleep(1.0)
+        time.sleep(0.45)
         _emitir_tela(page, controller)
         houve_alteracao = True
     else:
         controller.log(f"  ✓ CEP* já confere na tela ({cep_tela or 'vazio'}) — mantido.", "info")
 
-    # 3. Re-lê os demais campos após eventual busca automática do CEP
+    # 3. Re-lê os demais campos após eventual busca automática do CEP e altera SOMENTE o que diverge
     end_tela = _ler_valor_campo(escopo, ["Endereço", "Endereco", "Logradouro"])
     num_tela = _ler_valor_campo(escopo, ["Número", "Numero", "N°", "Nº"])
     campo_comp_existe = _campo_por_rotulo_no_escopo(escopo, ["Complemento"]) is not None
@@ -1304,42 +1370,46 @@ def preencher_endereco_e_salvar_duas_etapas(
         controller.log("  ✓ Endereço já estava idêntico na tela do ERP", "success")
         return "identico"
 
-    # 5. Salvar Etapa 1: Botão azul 'Alterar' abaixo do campo 'Referência'
+    # 5. Salvar Etapa 1: Botão azul 'Alterar' (ou 'Inserir' se não havia linha) abaixo de 'Referência'
     controller.checkpoint()
-    controller.log("  → Salvando Etapa 1 (Alterar Endereço abaixo de Referência)...", "info")
+    rotulo_btn1 = "Inserir" if modo_acao == "inserir" else "Alterar"
+    controller.log(f"  → Salvando Etapa 1 ({rotulo_btn1} Endereço abaixo de Referência)...", "info")
     btn_alterar_end = None
 
     lbl_ref = escopo.locator("label:visible, span:visible").filter(
         has_text=re.compile(r"^\s*Refer[êe]ncia\s*:?\s*$", re.IGNORECASE)
     ).first
     try:
-        lbl_ref.wait_for(state="visible", timeout=10000)
+        lbl_ref.wait_for(state="visible", timeout=6000)
     except Exception:
         pass
 
     if lbl_ref.count():
-        candidato = lbl_ref.locator("xpath=following::button[contains(normalize-space(.), 'Alterar')][1]").first
+        candidato = lbl_ref.locator(
+            f"xpath=following::button[contains(normalize-space(.), '{rotulo_btn1}')][1]"
+        ).first
         try:
-            candidato.wait_for(state="visible", timeout=8000)
+            candidato.wait_for(state="visible", timeout=5000)
             btn_alterar_end = candidato
         except Exception:
             pass
 
     if btn_alterar_end is None:
         botoes_end = escopo.locator("button:visible").filter(
-            has_text=re.compile(r"^\s*Alterar\s*$", re.IGNORECASE)
+            has_text=re.compile(rf"^\s*{re.escape(rotulo_btn1)}\s*$", re.IGNORECASE)
         )
         if botoes_end.count():
             btn_alterar_end = botoes_end.last
 
     if btn_alterar_end is None:
-        raise RuntimeError("Botão 'Alterar' da seção Endereços (abaixo de Referência) não encontrado.")
+        raise RuntimeError(f"Botão '{rotulo_btn1}' da seção Endereços (abaixo de Referência) não encontrado.")
 
     btn_alterar_end.scroll_into_view_if_needed()
-    btn_alterar_end.wait_for(state="visible", timeout=8000)
-    btn_alterar_end.click(timeout=10000)
-    aguardar_rede(page, 8000)
-    time.sleep(0.8)
+    btn_alterar_end.wait_for(state="visible", timeout=5000)
+    btn_alterar_end.click(timeout=8000)
+    _aguardar_primefaces_livre(page, 6000)
+    _garantir_pagina_saudavel(page)
+    time.sleep(0.25)
     _emitir_tela(page, controller)
 
     erro_etapa1 = verificar_alertas_erro_erp(page)
@@ -1350,7 +1420,7 @@ def preencher_endereco_e_salvar_duas_etapas(
     controller.checkpoint()
     controller.log("  → Salvando Etapa 2 (Alterar Participante no topo direito)...", "info")
     page.evaluate("window.scrollTo(0, 0)")
-    time.sleep(0.3)
+    time.sleep(0.15)
 
     btn_alterar_topo = None
     btn_excluir = page.locator("button:visible").filter(
@@ -1380,10 +1450,11 @@ def preencher_endereco_e_salvar_duas_etapas(
         raise RuntimeError("Botão 'Alterar' do topo direito (ao lado de Excluir) não encontrado.")
 
     btn_alterar_topo.scroll_into_view_if_needed()
-    btn_alterar_topo.wait_for(state="visible", timeout=8000)
-    btn_alterar_topo.click(timeout=10000)
-    aguardar_rede(page, 10000)
-    time.sleep(1.0)
+    btn_alterar_topo.wait_for(state="visible", timeout=5000)
+    btn_alterar_topo.click(timeout=8000)
+    _aguardar_primefaces_livre(page, 7000)
+    _garantir_pagina_saudavel(page)
+    time.sleep(0.35)
     _emitir_tela(page, controller)
 
     erro_etapa2 = verificar_alertas_erro_erp(page)
@@ -1408,8 +1479,8 @@ def atualizar_endereco_participante(
     if navegar_consulta:
         retornar_para_consulta_participantes(page, controller)
     pesquisar_por_cnpj_e_abrir_codigo(page, participante, controller)
-    abrir_aba_enderecos_e_editar_principal(page, controller)
-    return preencher_endereco_e_salvar_duas_etapas(page, participante, controller)
+    modo_acao = abrir_aba_enderecos_e_editar_principal(page, controller)
+    return preencher_endereco_e_salvar_duas_etapas(page, participante, controller, modo_acao=modo_acao)
 
 
 def recuperar_sessao_infovia(
@@ -1422,44 +1493,42 @@ def recuperar_sessao_infovia(
     motivo_erro: str = "",
 ):
     """
-    Recupera o InfoVia ERP quando a tela trava, cai a sessão ou ocorre 403/timeout:
-      1. Tenta reabrir https://web.infoviasistemas.com.br/ na aba atual, refazer login se
-         necessário e navegar até Consulta de Participantes.
-      2. Se a aba atual estiver travada/fechada ou persistir erro/403, recria um contexto
-         limpo no navegador em segundo plano e reconecta do zero em https://web.infoviasistemas.com.br/.
+    Recupera o InfoVia ERP de forma rápida quando a tela trava, cai a sessão ou ocorre 403/timeout:
+      1. Se for 403 ou guia fechada/travada, recria um contexto limpo imediatamente em vez de perder tempo.
+      2. Reabre https://web.infoviasistemas.com.br/, refaz login se necessário e navega para Consulta.
     """
     controller.checkpoint()
     eh_403 = "403" in str(motivo_erro or "") or (
         _verificar_pagina_erro_http(page) or ""
     ).startswith("HTTP 403")
     controller.log(
-        f"🔄 Tela do InfoVia ERP sem resposta — reabrindo {URL_RAIZ}...",
+        f"🔄 Reconectando ao InfoVia ERP ({URL_RAIZ})...",
         "warning",
     )
     if eh_403:
-        time.sleep(1.5)
+        time.sleep(0.8)
 
     for tentativa in (1, 2):
         controller.checkpoint()
-        if tentativa == 2 or page is None or page.is_closed():
-            controller.log(
-                f"🔄 Reiniciando guia do navegador e reconectando em {URL_RAIZ}...",
-                "warning",
-            )
+        precisa_novo_contexto = tentativa == 2 or eh_403 or page is None or page.is_closed()
+        if precisa_novo_contexto:
+            if tentativa == 2 or page is None or page.is_closed():
+                controller.log(
+                    f"🔄 Reiniciando guia do navegador em {URL_RAIZ}...",
+                    "warning",
+                )
             try:
                 if context is not None:
                     context.close()
             except Exception:
                 pass
             context, page = _criar_contexto_e_pagina(browser)
-            if eh_403:
-                time.sleep(1.2)
 
         try:
-            page.goto(URL_RAIZ, wait_until="domcontentloaded", timeout=25000)
-            aguardar_rede(page, 10000)
+            page.goto(URL_RAIZ, wait_until="domcontentloaded", timeout=12000 if tentativa == 1 else 20000)
+            _aguardar_primefaces_livre(page, 3000)
             _garantir_pagina_saudavel(page)
-            time.sleep(0.8)
+            time.sleep(0.25)
             _emitir_tela(page, controller)
 
             if esta_na_tela_login(page):
@@ -1478,6 +1547,26 @@ def recuperar_sessao_infovia(
             )
 
     return context, page, False
+
+
+def _eh_erro_validacao_ou_dados_erp(motivo: str, page) -> bool:
+    """
+    Identifica erros de validação de cadastro do próprio ERP (ex: Inscrição Estadual inválida)
+    ou ausência de dados, que NÃO indicam travamento do navegador e não devem disparar reload/retentativa.
+    """
+    if _pagina_com_erro_ou_travada(page):
+        return False
+    m = (motivo or "").lower()
+    marcadores = (
+        "erro ao salvar participante (etapa 2):",
+        "erro ao confirmar endereço (etapa 1):",
+        "inscrição estadual",
+        "inscricao estadual",
+        "não encontrada no autocomplete",
+        "não encontrado para o cnpj",
+        "sem endereço editável na tabela interna",
+    )
+    return any(x in m for x in marcadores)
 
 
 def executar_atualizacao_enderecos_erp(
@@ -1562,6 +1651,7 @@ def executar_atualizacao_enderecos_erp(
 
                 desfecho = None
                 erro_final = None
+                erro_validacao_cadastro = False
 
                 for tentativa_item in (1, 2):
                     try:
@@ -1578,12 +1668,8 @@ def executar_atualizacao_enderecos_erp(
                     except Exception as e:
                         erro_final = e
                         motivo_tmp = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
-                        pagina_ruim = _pagina_com_erro_ou_travada(page)
-                        erro_dados = (not pagina_ruim) and (
-                            "não encontrada no autocomplete" in motivo_tmp.lower()
-                            or "não encontrado para o cnpj" in motivo_tmp.lower()
-                        )
-                        if tentativa_item == 1 and not erro_dados:
+                        erro_validacao_cadastro = _eh_erro_validacao_ou_dados_erp(motivo_tmp, page)
+                        if tentativa_item == 1 and not erro_validacao_cadastro:
                             controller.log(
                                 f"  ⚠ Falha no participante {part.codigo} ({motivo_tmp}). "
                                 f"Recuperando {URL_RAIZ} para tentar novamente...",
@@ -1601,7 +1687,7 @@ def executar_atualizacao_enderecos_erp(
                             na_tela_consulta = recuperou
                             if not recuperou:
                                 break
-                            time.sleep(0.4)
+                            time.sleep(0.2)
                         else:
                             break
 
@@ -1646,7 +1732,12 @@ def executar_atualizacao_enderecos_erp(
                     }
                     resultados.append(res)
                     controller.emit_result_row(res)
-                    seguidas += 1
+
+                    # Erros de cadastro do próprio ERP (ex: Inscrição Estadual) não param a fila
+                    if erro_validacao_cadastro:
+                        seguidas = 0
+                    else:
+                        seguidas += 1
 
                     try:
                         if not page.is_closed():
@@ -1660,7 +1751,7 @@ def executar_atualizacao_enderecos_erp(
                         parou_por_erros = True
                         restantes = total - (idx + 1)
                         controller.log(
-                            f"⚠ {seguidas} erros seguidos após recuperação de sessão. "
+                            f"⚠ {seguidas} erros técnicos seguidos após recuperação de sessão. "
                             f"Pausa de segurança ({restantes} pendente(s) na fila).",
                             "warning",
                         )
